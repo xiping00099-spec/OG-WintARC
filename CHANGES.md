@@ -32,3 +32,10 @@ Apple-inspired light theme (optional dark) with a restrained electric-lime accen
 (9 states); redesigned Home, Calendar (interactive day details), Leaderboard (with today's target progress), Streaks, Statistics (daily, weekly,
 points-over-time, streak-history, consistency, progress), Participants, Profiles, About the Creator, Settings, Admin; responsive mobile menu;
 scroll reveals, counters, tooltips, confirmation dialogs, toasts, page transitions; keyboard, focus and reduced-motion support.
+
+
+## Existing-session repair command
+- Added admin-only `/copysession <source_session_id> <target_session_id>` with the existing one-time confirmation flow.
+- Copies session rules and active participant memberships into an existing session, preserves the target date range, and activates the target.
+- Does not delete or copy reports, daily targets, penalties, attendance, or historical records.
+- Added a database-level test covering source-history preservation and clean target tracking.

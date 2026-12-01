@@ -491,6 +491,44 @@ def activate_session(conn, session_id):
         conn.execute("UPDATE sessions SET is_active=1, archived=0 WHERE id=?", (session_id,))
 
 
+def repair_session_from(conn, source_id, target_id, actor_id):
+    """Copy rules and active membership into an existing session, then activate it.
+
+    Dates and identity fields on the target are preserved. No reports, targets, penalties,
+    attendance, or historical rows are deleted or copied.
+    """
+    if int(source_id) == int(target_id):
+        raise ValueError("Source and target sessions must be different.")
+    source = get_session(conn, source_id)
+    target = get_session(conn, target_id)
+    if source is None or target is None:
+        raise ValueError("Source or target session was not found.")
+
+    rule_fields = [k for k in SESSION_COLUMNS if k not in
+                   ("name", "group_name", "start_date", "end_date")]
+    fields = {k: source[k] for k in rule_fields}
+    members = conn.execute(
+        "SELECT m.participant_id FROM session_members m "
+        "JOIN participants p ON p.id=m.participant_id "
+        "WHERE m.session_id=? AND m.is_active=1 AND p.is_active=1",
+        (source_id,),
+    ).fetchall()
+
+    with transaction(conn):
+        update_session(conn, target_id, **fields)
+        for member in members:
+            conn.execute(
+                "INSERT INTO session_members(session_id, participant_id, enrolled_at) VALUES(?,?,?) "
+                "ON CONFLICT(session_id, participant_id) DO UPDATE SET is_active=1, removed_at=NULL",
+                (target_id, member[0], config.now_iso()),
+            )
+        conn.execute("UPDATE sessions SET is_active=0 WHERE is_active=1")
+        conn.execute("UPDATE sessions SET is_active=1, archived=0 WHERE id=?", (target_id,))
+        audit(conn, actor_id, "session_repair_copy", "session", target_id,
+              {"source_session_id": int(source_id), "copied_members": len(members), "copied_rules": rule_fields})
+    return len(members)
+
+
 # --------------------------------------------------------------------- settings, audit, tokens
 def get_setting(conn, key, default=None):
     row = conn.execute("SELECT value FROM bot_settings WHERE key=?", (key,)).fetchone()

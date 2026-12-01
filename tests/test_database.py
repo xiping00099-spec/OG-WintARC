@@ -120,6 +120,28 @@ def test_sessions_are_independent_and_archive_keeps_data(conn, session, alice):
     assert db.get_session(conn, new)["archived"] == 1
 
 
+def test_repair_existing_session_copies_rules_and_active_members_without_touching_source(conn, session, alice):
+    approved_report(conn, alice, session, config.today())
+    target_id = db.create_session(
+        conn, "WINTER ARC", 3, "THE OG ASSOCIATION", "2026-12-01", "2026-12-31",
+        copy_rules_from=None, make_active=False,
+    )
+    target = db.get_session(conn, target_id)
+    assert target["full_green_minutes"] != session["full_green_minutes"] or target["penalty_wasted"] == 5
+
+    copied = db.repair_session_from(conn, session["id"], target_id, ADMIN)
+
+    assert copied == 1
+    repaired = db.get_session(conn, target_id)
+    assert repaired["is_active"] == 1 and repaired["archived"] == 0
+    assert repaired["start_date"] == "2026-12-01" and repaired["end_date"] == "2026-12-31"
+    assert repaired["full_green_minutes"] == session["full_green_minutes"]
+    assert [m["id"] for m in ppl.list_members(conn, target_id)] == [alice["id"]]
+    assert reports.get_summary(conn, session, alice["id"], config.today()).gross_points == 13
+    assert conn.execute("SELECT COUNT(*) FROM daily_reports WHERE session_id=?", (target_id,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM daily_reports WHERE session_id=?", (session["id"],)).fetchone()[0] == 1
+
+
 def test_participant_deactivation_keeps_history(conn, session, alice):
     approved_report(conn, alice, session, config.today())
     ppl.set_active(conn, alice["id"], False, ADMIN)

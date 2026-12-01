@@ -83,7 +83,7 @@ Read automatically on Render: `RENDER`, `RENDER_EXTERNAL_URL`, `PORT`. Startup p
 ## 6. Telegram commands
 Participants: `/start /menu /register /target /report /profile /points /history /leaderboard (/board) /rules /rename /chart /dashboard /myid /cancel`
 Admins (private chat): `/admin` plus `/addp /import /editp /link /logreport /penalty /status /newsession /sessions /activate /export /backup /audit` (`/backup group` sends a backup to the backup group now; `/chatid` shows a chat's ID, admins only, works in groups).
-Sessions: `/newsession 3 2026-12-01 2026-12-31 copy` creates Session 3 (rules copied, members enrolled with `copy`); older sessions stay in the database and can be viewed on the website with `?s=<session id>`.
+Sessions: `/newsession 3 2026-12-01 2026-12-31 copy` creates Session 3 (rules copied, members enrolled with `copy`). If a session already exists and needs its rules/members copied into it, admins can use `/copysession <source_session_id> <target_session_id>`; it requires confirmation, preserves the target date range, activates the target, and does not delete reports or history. Older sessions stay in the database and can be viewed on the website with `?s=<session id>`.
 
 ## 7. Website
 | Route | Page |

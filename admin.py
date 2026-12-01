@@ -768,6 +768,13 @@ async def act_activate_session(conn, context, admin_id, p):
     return "✅ Session activated."
 
 
+async def act_repair_session_copy(conn, context, admin_id, p):
+    count = db.repair_session_from(conn, p["source_id"], p["target_id"], admin_id)
+    return (f"✅ Existing session #{p['target_id']} repaired and activated. "
+            f"{count} active participants enrolled; rules copied. "
+            "Existing reports and historical records were not deleted or copied.")
+
+
 async def act_set_status(conn, context, admin_id, p):
     session = db.get_session(conn, p["session_id"])
     day = reports.parse_date(p["date"])
@@ -794,6 +801,7 @@ ACTIONS = {"apply_penalty": act_apply_penalty, "reverse_penalty": act_reverse_pe
            "reactivate": act_reactivate, "session_remove": act_session_remove, "session_enroll": act_session_enroll,
            "set_type": act_set_type, "edit_report": act_edit_report, "set_setting": act_set_setting,
            "archive_session": act_archive_session, "activate_session": act_activate_session,
+           "repair_session_copy": act_repair_session_copy,
            "set_status": act_set_status, "new_session": act_new_session}
 
 
@@ -1014,6 +1022,26 @@ async def newsession_cmd(update, context):
 
 
 @guard
+async def copysession_cmd(update, context):
+    conn, _ = _ctx(context)
+    try:
+        source_id, target_id = int(context.args[0]), int(context.args[1])
+        if source_id == target_id:
+            raise ValueError
+        source, target = db.get_session(conn, source_id), db.get_session(conn, target_id)
+        if source is None or target is None:
+            raise ValueError
+    except (IndexError, ValueError):
+        return await tg.reply(update, "Use: /copysession <source_session_id> <target_session_id>\nExample: /copysession 1 2")
+    await confirm_prompt(
+        update, context, "repair_session_copy", {"source_id": source_id, "target_id": target_id},
+        f"Copy rules and active participants from <b>Session #{source_id}</b> "
+        f"to existing <b>Session #{target_id}</b> and activate the target?\n"
+        "The target dates are preserved. No reports, points history, or old session records are deleted.",
+    )
+
+
+@guard
 async def sessions_cmd(update, context):
     await h_sess(update, context, [])
 
@@ -1070,7 +1098,8 @@ def build_handlers():
     """Returns (group0_handlers, group1_handlers). Group 1 only reads typed answers to admin prompts."""
     cmds = {"admin": guard(admin_cmd), "addp": addp_cmd, "import": import_cmd, "editp": editp_cmd, "link": link_cmd,
             "logreport": logreport_cmd, "penalty": penalty_cmd, "status": status_cmd, "newsession": newsession_cmd,
-            "sessions": sessions_cmd, "activate": activate_cmd, "backup": backup_cmd, "audit": audit_cmd, "export": export_cmd}
+            "sessions": sessions_cmd, "copysession": copysession_cmd, "activate": activate_cmd,
+            "backup": backup_cmd, "audit": audit_cmd, "export": export_cmd}
     g0 = [CommandHandler(n, f) for n, f in cmds.items()]
     g0 += [CommandHandler("chart", chart_cmd), CommandHandler("dashboard", dashboard_cmd), CommandHandler("myid", myid_cmd),
            CommandHandler("chatid", chatid_cmd),
