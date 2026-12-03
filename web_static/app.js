@@ -19,21 +19,17 @@
     setTimeout(function () { t.classList.add('out'); setTimeout(function () { t.remove(); }, 320); }, 3000);
   }
 
-  /* ---------- theme ---------- */
-  function applyTheme(t) {
-    var eff = t === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t;
-    root.setAttribute('data-theme', eff === 'dark' ? 'dark' : 'light');
-    var m = $('meta[name=theme-color]'); if (m) m.setAttribute('content', eff === 'dark' ? '#0b0b0d' : '#fbfbf9');
-  }
-  function setTheme(t, silent) {
-    store.set('wa.theme', t);
-    if (d.startViewTransition && !reduced()) { d.startViewTransition(function () { applyTheme(t); }); }
-    else { root.classList.add('theme-anim'); applyTheme(t); setTimeout(function () { root.classList.remove('theme-anim'); }, 500); }
-    syncSettings();
-    if (!silent) toast(t === 'system' ? 'Theme follows your device' : (t === 'dark' ? 'Dark theme' : 'Light theme'));
-  }
-  var tb = $('.theme-btn');
-  if (tb) tb.addEventListener('click', function () { setTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); });
+  /* ---------- checklist filters (progressive enhancement: without JS every task simply stays visible) ---------- */
+  document.querySelectorAll('[data-ck]').forEach(function (card) {
+    var bar = card.querySelector('.ck-filter'); if (!bar) return;
+    bar.hidden = false;
+    bar.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-f]'); if (!b) return;
+      var f = b.getAttribute('data-f');
+      bar.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      card.querySelectorAll('.ck').forEach(function (li) { li.hidden = f !== 'all' && li.getAttribute('data-state') !== f; });
+    });
+  });
 
   /* ---------- navigation ---------- */
   var mb = $('.menu-btn');
@@ -153,7 +149,7 @@
     $$('.day[aria-pressed=true]').forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
     btn.setAttribute('aria-pressed', 'true');
     var p = $('#day-panel'); if (!p) return;
-    var ds = btn.dataset, rows = [['Status', ds.status], ['Verified study', ds.study], ['Report', ds.report], ['Points', ds.points], ['Penalty', ds.penalty]].filter(function (r) { return r[1]; });
+    var ds = btn.dataset, rows = [['Status', ds.status], ['Daily target', ds.target], ['Verified study', ds.study], ['Report', ds.report], ['Points', ds.points], ['Penalty', ds.penalty]].filter(function (r) { return r[1]; });
     p.textContent = '';
     var h = d.createElement('h3'); h.textContent = ds.label; p.appendChild(h);
     var dl = d.createElement('dl');
@@ -165,15 +161,14 @@
 
   /* ---------- settings page ---------- */
   function syncSettings() {
-    var theme = store.get('wa.theme') || 'light', intro = store.get('wa.intro') || 'first', motion = store.get('wa.motion') || 'system';
-    [['theme', theme], ['intro', intro], ['motion', motion]].forEach(function (pair) {
+    var intro = store.get('wa.intro') || 'first', motion = store.get('wa.motion') || 'system';
+    [['intro', intro], ['motion', motion]].forEach(function (pair) {
       $$('[data-setting=' + pair[0] + '] [data-value]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-value') === pair[1])); });
     });
   }
   $$('[data-setting] [data-value]').forEach(function (b) {
     b.addEventListener('click', function () {
       var key = b.parentNode.getAttribute('data-setting'), v = b.getAttribute('data-value');
-      if (key === 'theme') return setTheme(v);
       if (key === 'intro') { store.set('wa.intro', v); toast(v === 'never' ? 'Opening scene turned off' : v === 'always' ? 'Opening scene shows on every visit' : 'Opening scene shows on your first visit only'); }
       if (key === 'motion') {
         if (v === 'reduce') { store.set('wa.motion', 'reduce'); root.setAttribute('data-motion', 'reduce'); }

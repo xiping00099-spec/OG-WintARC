@@ -4,6 +4,7 @@ and the per-participant statistics that every other module (leaderboard, chart, 
 dashboard) reuses. Points are NEVER stored: they are recomputed from approved reports,
 so editing a report can never "add points on top of old points".
 """
+import dataclasses
 import json
 import logging
 from dataclasses import dataclass, field
@@ -32,6 +33,110 @@ def parse_date(text) -> date:
 
 def rules_of(session) -> Rules:
     return Rules.from_row(session)
+
+
+# ------------------------------------------------------------------ effective-dated daily target
+def target_schedule(conn, session_id):
+    """[(effective_date_iso, full_green_minutes)] ascending. Every change ever made is kept."""
+    return [(r["effective_date"], int(r["full_green_minutes"])) for r in conn.execute(
+        "SELECT effective_date, full_green_minutes FROM target_schedule WHERE session_id=? ORDER BY effective_date, id",
+        (session_id,))]
+
+
+def target_minutes_on(schedule, base_minutes, d: date) -> int:
+    iso, minutes = d.isoformat(), int(base_minutes)
+    for eff, mins in schedule:
+        if eff <= iso:
+            minutes = mins
+        else:
+            break
+    return minutes
+
+
+def rules_on(session, schedule, d: date) -> Rules:
+    """The session rules as they applied on date `d` (only the study target varies by date)."""
+    return dataclasses.replace(rules_of(session), full_green_minutes=target_minutes_on(schedule, session["full_green_minutes"], d))
+
+
+def rules_for_date(conn, session, d: date) -> Rules:
+    return rules_on(session, target_schedule(conn, session["id"]), d)
+
+
+def target_on(conn, session, d: date) -> int:
+    return rules_for_date(conn, session, d).full_green_minutes
+
+
+def set_daily_target(conn, session, minutes: int, effective_date: date, admin_id, today=None, reason=None):
+    """
+    Change the daily study target FROM `effective_date` onward. History is never re-graded:
+    the effective date must be today or later, and earlier days keep the target they had.
+    """
+    today = today or config.today()
+    if not 60 <= int(minutes) <= 1440:
+        raise ValidationError("The daily target must be between 1h and 24h.")
+    start, end = session_range(session)
+    if effective_date < today:
+        raise ValidationError("A new target can only start today or later. Earlier days keep the target they had, so history is never recalculated.")
+    if effective_date > end:
+        raise ValidationError("That date is after the end of the session.")
+    effective_date = max(effective_date, start)
+    reason = clean_text(reason or "", 300, "Reason")
+    with db.transaction(conn):
+        sched = target_schedule(conn, session["id"])
+        before = target_minutes_on(sched, session["full_green_minutes"], effective_date)
+        if before == int(minutes) and not any(e == effective_date.isoformat() for e, _ in sched):
+            raise ValidationError("That is already the target on that date; nothing to change.")
+        conn.execute("INSERT INTO target_schedule(session_id, effective_date, full_green_minutes, set_by, set_at, reason) VALUES(?,?,?,?,?,?) "
+                     "ON CONFLICT(session_id, effective_date) DO UPDATE SET full_green_minutes=excluded.full_green_minutes, "
+                     "set_by=excluded.set_by, set_at=excluded.set_at, reason=excluded.reason",
+                     (session["id"], effective_date.isoformat(), int(minutes), admin_id, config.now_iso(), reason or None))
+        db.audit(conn, admin_id, "target_set", "session", session["id"],
+                 {"from_minutes": before, "to_minutes": int(minutes), "effective": effective_date.isoformat(), "reason": reason})
+        resync_partial_penalties(conn, session["id"])  # only dates from the effective date on can change
+    return before
+
+
+# ------------------------------------------------------------------ report deadline (due 10:00 IST on the FOLLOWING day)
+def report_deadline_time(conn) -> dtime:
+    raw = db.get_setting(conn, "report_deadline_time", "10:00")
+    try:
+        hh, mm = (int(x) for x in str(raw).split(":"))
+        return dtime(hh, mm)
+    except ValueError:
+        return dtime(10, 0)
+
+
+def report_deadline(conn, report_date: date) -> datetime:
+    """The report for `report_date` is accepted strictly BEFORE this moment."""
+    return datetime.combine(report_date + timedelta(days=1), report_deadline_time(conn), tzinfo=config.TZ)
+
+
+def open_report_dates(conn, session, now=None, participant_id=None):
+    """
+    Dates a participant may still report for right now (newest first): today, and yesterday until the deadline.
+    With `participant_id`, also any earlier date whose report an admin explicitly returned for correction.
+    """
+    now = now or config.now()
+    start, end = session_range(session)
+    out = []
+    for d in (now.date(), now.date() - timedelta(days=1)):
+        if start <= d <= end and now < report_deadline(conn, d):
+            out.append(d)
+    if participant_id is not None:
+        for r in conn.execute("SELECT report_date FROM daily_reports WHERE participant_id=? AND session_id=? AND status='correction_requested' "
+                              "ORDER BY report_date DESC", (participant_id, session["id"])):
+            d = parse_date(r["report_date"])
+            if d not in out and start <= d <= end:
+                out.append(d)
+    return out
+
+
+def _closed_message(report_date, deadline):
+    return (f"Reports for {report_date.strftime('%d %b')} closed on {deadline.strftime('%d %b')} at {deadline.strftime('%H:%M')} IST. "
+            "Only a report an admin has returned for correction can still be resubmitted. Ask an admin if this was a mistake.")
+
+
+SUBMITTED_STATES = ("pending", "approved", "correction_requested", "rejected")  # 'a report exists' (approval is a separate matter)
 
 
 def session_range(session):
@@ -191,27 +296,35 @@ def provisional_points(report, session):
                                         report["chemistry_q"], report["biology_q"], rules_of(session))
 
 
-def submit_report(conn, participant, session, report_date: date, data: dict, actor_id, by_admin=False, today=None):
+def submit_report(conn, participant, session, report_date: date, data: dict, actor_id, by_admin=False, today=None, now=None):
     """
     Participant submission (status -> pending) or admin entry (status -> approved).
     One report per participant/session/date; re-submitting replaces the content and
     keeps the old version in report_history.
     """
-    today = today or config.today()
+    now = now or (datetime.combine(today, dtime(0, 0), tzinfo=config.TZ) if today else config.now())
+    today = today or now.date()
     _check_identity(participant, actor_id, by_admin)
     _check_in_session(session, report_date, "Report date")
     if report_date > today:
         raise ValidationError("You can't report a future date.")
     if not ppl.is_member(conn, session["id"], participant["id"]) and not by_admin:
         raise ValidationError("You are not enrolled in this session.")
-    if not by_admin and report_date < today - timedelta(days=session["report_window_days"] - 1):
-        raise ValidationError(f"Reports can only be submitted for the last {session['report_window_days']} day(s). "
-                              "Ask an admin to enter older days.")
+    deadline = report_deadline(conn, report_date)
+    late = (not by_admin) and now >= deadline
+    if late:  # fast, friendly refusal; re-checked inside the transaction below, where it cannot race
+        prior = get_report(conn, participant["id"], session["id"], report_date)
+        if not (prior and prior["status"] == "correction_requested"):
+            raise ValidationError(_closed_message(report_date, deadline))
     clean = validate_report_fields(data, participant)
     ts = config.now_iso()
     new_status = "approved" if by_admin else "pending"
     with db.transaction(conn):
         existing = get_report(conn, participant["id"], session["id"], report_date)
+        # After the deadline ONLY a report that an admin explicitly returned for correction can be resubmitted.
+        if late and not (existing and existing["status"] == "correction_requested"):
+            raise ValidationError(_closed_message(report_date, deadline))
+        returned = dict(by=existing["reviewed_by"], at=existing["reviewed_at"], note=existing["review_note"]) if late else None
         if existing:
             if existing["status"] == "approved" and not by_admin:
                 raise ValidationError("This report is already approved. Ask an admin if it needs a correction.")
@@ -233,7 +346,11 @@ def submit_report(conn, participant, session, report_date: date, data: dict, act
                  clean["chemistry_q"], clean["biology_q"], clean["notes"], new_status, 1 if by_admin else 0, ts, ts,
                  actor_id if by_admin else None, ts if by_admin else None))
             rid, action = cur.lastrowid, ("admin_entry" if by_admin else "submitted")
-        _history(conn, rid, action, actor_id)
+        _history(conn, rid, action, actor_id, "late resubmission after an admin returned it for correction" if late else None)
+        if late:
+            db.audit(conn, actor_id, "report_late_resubmit", "report", rid,
+                     {"participant": participant["id"], "date": report_date.isoformat(), "deadline": deadline.isoformat(),
+                      "resubmitted_at": ts, "returned_by": returned["by"], "returned_at": returned["at"], "return_note": returned["note"]})
         if by_admin:
             db.audit(conn, actor_id, "admin_report", "report", rid, clean)
         sync_partial_penalty(conn, participant["id"], session, report_date)
@@ -260,7 +377,13 @@ def review_report(conn, report_id, admin_id, decision, note=None):
         _history(conn, report_id, target, admin_id, note)
         db.audit(conn, admin_id, f"report_{target}", "report", report_id, {"note": note})
         session = db.get_session(conn, rep["session_id"])
-        sync_partial_penalty(conn, rep["participant_id"], session, parse_date(rep["report_date"]))
+        day = parse_date(rep["report_date"])
+        if decision == "approve":
+            _undo_rejection_red(conn, rep["participant_id"], session, day, admin_id)
+        sync_partial_penalty(conn, rep["participant_id"], session, day)
+        if decision == "reject":  # rejected => that date is RED with exactly one penalty (never doubled)
+            set_day_status(conn, rep["participant_id"], session, day, scoring.RED, admin_id,
+                           ("red-penalty: report rejected - " + note)[:300], trigger="report_rejected")
     return get_report_by_id(conn, report_id)
 
 
@@ -304,7 +427,7 @@ def recent_reports(conn, session_id, limit=200):
 
 
 # ------------------------------------------------------------------ day status overrides
-def set_day_status(conn, participant_id, session, status_date: date, status, admin_id, reason):
+def set_day_status(conn, participant_id, session, status_date: date, status, admin_id, reason, trigger=None):
     if status not in scoring.OVERRIDE_STATUSES:
         raise ValidationError("Unknown status.")
     reason = clean_text(reason, 300, "Reason", allow_empty=False)
@@ -319,15 +442,23 @@ def set_day_status(conn, participant_id, session, status_date: date, status, adm
             (participant_id, session["id"], status_date.isoformat(), status, admin_id, reason, config.now_iso()))
         db.audit(conn, admin_id, "day_status_set", "participant", participant_id,
                  {"date": status_date.isoformat(), "from": old["status"] if old else None, "to": status, "reason": reason})
+        if status == scoring.RED:  # every RED carries exactly one -5 penalty (idempotent)
+            _ensure_red_penalty(conn, participant_id, session, status_date, admin_id, reason, trigger or "manual_red", False)
+        elif old and old["status"] == scoring.RED:  # RED corrected to something else: undo its penalty, audited
+            _reverse_active_wasted(conn, participant_id, session, status_date, admin_id, f"RED corrected to {status}: {reason}")
 
 
 def clear_day_status(conn, participant_id, session, status_date: date, admin_id, reason):
     reason = clean_text(reason, 300, "Reason", allow_empty=False)
     with db.transaction(conn):
+        old = conn.execute("SELECT status FROM day_status WHERE participant_id=? AND session_id=? AND status_date=?",
+                           (participant_id, session["id"], status_date.isoformat())).fetchone()
         conn.execute("DELETE FROM day_status WHERE participant_id=? AND session_id=? AND status_date=?",
                      (participant_id, session["id"], status_date.isoformat()))
         db.audit(conn, admin_id, "day_status_clear", "participant", participant_id,
                  {"date": status_date.isoformat(), "reason": reason})
+        if old and old["status"] == scoring.RED:
+            _reverse_active_wasted(conn, participant_id, session, status_date, admin_id, f"RED override cleared: {reason}")
 
 
 # ------------------------------------------------------------------ penalties
@@ -366,8 +497,8 @@ def apply_penalty(conn, participant_id, session, penalty_date: date, kind, admin
             raise ValidationError("An active penalty already exists for this participant on that date. "
                                   "Reverse it first if it was a mistake.")
         cur = conn.execute(
-            """INSERT INTO penalties(participant_id, session_id, penalty_date, kind, amount, reason, admin_id, is_auto, created_at)
-               VALUES(?,?,?,?,?,?,?,0,?)""",
+            """INSERT INTO penalties(participant_id, session_id, penalty_date, kind, amount, reason, admin_id, is_auto, created_at, trigger_action)
+               VALUES(?,?,?,?,?,?,?,0,?,'manual_penalty')""",
             (participant_id, session["id"], penalty_date.isoformat(), kind, amount, reason, admin_id, config.now_iso()))
         db.audit(conn, admin_id, "penalty_apply", "penalty", cur.lastrowid,
                  {"participant": participant_id, "date": penalty_date.isoformat(), "kind": kind, "amount": amount})
@@ -392,7 +523,85 @@ def reverse_penalty(conn, penalty_id, admin_id, reason):
         conn.execute("UPDATE penalties SET status='reversed', reversed_by=?, reversed_at=?, reversal_reason=? WHERE id=?",
                      (admin_id, config.now_iso(), reason, penalty_id))
         db.audit(conn, admin_id, "penalty_reverse", "penalty", penalty_id, {"reason": reason})
+        if p["kind"] == "wasted":  # the RED mark that this penalty created goes with it (an admin's own status choice stays)
+            cleared = conn.execute("DELETE FROM day_status WHERE participant_id=? AND session_id=? AND status_date=? AND status='RED' "
+                                   "AND (reason LIKE 'red-penalty:%' OR reason LIKE 'wasted day:%')",
+                                   (p["participant_id"], p["session_id"], p["penalty_date"])).rowcount
+            if cleared:
+                db.audit(conn, admin_id, "day_status_clear", "participant", p["participant_id"],
+                         {"date": p["penalty_date"], "reason": f"RED mark removed with penalty #{penalty_id}"})
     return p
+
+
+def _ensure_red_penalty(conn, participant_id, session, d: date, admin_id, reason, trigger, is_auto):
+    """
+    THE single place that creates the -5 (session.penalty_wasted) for a RED day. Idempotent: a day can never carry
+    two active penalties (also enforced by a unique index). Returns (penalty_id, created).
+    """
+    cur = active_penalty(conn, participant_id, session["id"], d)
+    if cur is not None:
+        if cur["kind"] == "wasted":
+            return cur["id"], False
+        if cur["kind"] == "partial" and cur["is_auto"]:  # RED replaces the automatic partial-day penalty (no stacking)
+            conn.execute("UPDATE penalties SET status='reversed', reversed_by=0, reversed_at=?, "
+                         "reversal_reason='Automatic: replaced by the RED penalty' WHERE id=?", (config.now_iso(), cur["id"]))
+            db.audit(conn, 0, "penalty_auto_reverse", "penalty", cur["id"], {"why": "replaced by RED"})
+        else:
+            return cur["id"], False  # a health/manual penalty already covers this date
+    cur2 = conn.execute(
+        """INSERT INTO penalties(participant_id, session_id, penalty_date, kind, amount, reason, admin_id, is_auto, created_at, trigger_action)
+           VALUES(?,?,?,'wasted',?,?,?,?,?,?)""",
+        (participant_id, session["id"], d.isoformat(), session["penalty_wasted"], reason[:300], admin_id, 1 if is_auto else 0,
+         config.now_iso(), trigger))
+    db.audit(conn, admin_id, "penalty_red_auto" if is_auto else "penalty_red", "penalty", cur2.lastrowid,
+             {"participant": participant_id, "date": d.isoformat(), "amount": session["penalty_wasted"], "trigger": trigger})
+    return cur2.lastrowid, True
+
+
+def _reverse_active_wasted(conn, participant_id, session, d: date, admin_id, reason):
+    p = active_penalty(conn, participant_id, session["id"], d)
+    if p is not None and p["kind"] == "wasted":
+        conn.execute("UPDATE penalties SET status='reversed', reversed_by=?, reversed_at=?, reversal_reason=? WHERE id=?",
+                     (admin_id, config.now_iso(), reason[:300], p["id"]))
+        db.audit(conn, admin_id, "penalty_reverse", "penalty", p["id"], {"reason": reason[:300], "via": "status_correction"})
+
+
+def _undo_rejection_red(conn, participant_id, session, d: date, admin_id):
+    """A rejected report that is later approved is no longer a failed day: undo the RED mark and its penalty."""
+    p = active_penalty(conn, participant_id, session["id"], d)
+    if p is not None and p["kind"] == "wasted" and p["trigger_action"] == "report_rejected":
+        conn.execute("UPDATE penalties SET status='reversed', reversed_by=?, reversed_at=?, reversal_reason=? WHERE id=?",
+                     (admin_id, config.now_iso(), "Report approved after an earlier rejection", p["id"]))
+        conn.execute("DELETE FROM day_status WHERE participant_id=? AND session_id=? AND status_date=? AND status='RED' "
+                     "AND reason LIKE 'red-penalty:%'", (participant_id, session["id"], d.isoformat()))
+        db.audit(conn, admin_id, "penalty_reverse", "penalty", p["id"], {"reason": "approved after rejection"})
+
+
+def apply_missed_report_red(conn, participant_id, session, d: date) -> bool:
+    """
+    Deadline passed with no report for `d`: mark RED and deduct the penalty - ONCE. True only if something new was written.
+    Skips: a report exists (pending approval counts as submitted), an admin already set a status for the day,
+    a penalty already exists, or this job already handled the date (even if an admin later reversed it).
+    """
+    with db.transaction(conn):
+        if conn.execute("SELECT 1 FROM penalties WHERE participant_id=? AND session_id=? AND penalty_date=? AND trigger_action='deadline_missed' "
+                        "AND NOT (status='reversed' AND reversal_reason LIKE 'Date correction:%')",
+                        (participant_id, session["id"], d.isoformat())).fetchone():
+            return False
+        if active_penalty(conn, participant_id, session["id"], d):
+            return False
+        if conn.execute("SELECT 1 FROM day_status WHERE participant_id=? AND session_id=? AND status_date=?",
+                        (participant_id, session["id"], d.isoformat())).fetchone():
+            return False
+        rep = get_report(conn, participant_id, session["id"], d)
+        if rep is not None and rep["status"] in SUBMITTED_STATES:
+            return False
+        reason = "No report was submitted before the deadline (automatic)"
+        _, created = _ensure_red_penalty(conn, participant_id, session, d, 0, reason, "deadline_missed", True)
+        if created:
+            conn.execute("INSERT INTO day_status(participant_id, session_id, status_date, status, set_by, reason, set_at) VALUES(?,?,?,'RED',0,?,?)",
+                         (participant_id, session["id"], d.isoformat(), "red-penalty: " + reason, config.now_iso()))
+        return created
 
 
 def sync_partial_penalty(conn, participant_id, session, d: date):
@@ -404,7 +613,7 @@ def sync_partial_penalty(conn, participant_id, session, d: date):
       * no longer eligible                   -> the automatic penalty is reversed (by system)
       * an admin manually reversed it before -> it is NOT re-applied
     """
-    rules = rules_of(session)
+    rules = rules_for_date(conn, session, d)
     rep = get_report(conn, participant_id, session["id"], d)
     eligible = bool(rules.apply_partial_penalty and rep and rep["status"] == "approved"
                     and scoring.is_partial(total_minutes(rep), rules))
@@ -420,8 +629,8 @@ def sync_partial_penalty(conn, participant_id, session, d: date):
                AND status='reversed' AND reversed_by != 0""", (participant_id, session["id"], d.isoformat())).fetchone()
         if not manual:
             cur = conn.execute(
-                """INSERT INTO penalties(participant_id, session_id, penalty_date, kind, amount, reason, admin_id, is_auto, created_at)
-                   VALUES(?,?,?,'partial',?,?,0,1,?)""",
+                """INSERT INTO penalties(participant_id, session_id, penalty_date, kind, amount, reason, admin_id, is_auto, created_at, trigger_action)
+                   VALUES(?,?,?,'partial',?,?,0,1,?,'partial_auto')""",
                 (participant_id, session["id"], d.isoformat(), session["penalty_partial"],
                  "Partial day below the full-green threshold", config.now_iso()))
             db.audit(conn, 0, "penalty_auto_apply", "penalty", cur.lastrowid, {"date": d.isoformat()})
@@ -439,6 +648,122 @@ def list_penalties(conn, session_id, participant_id=None, include_reversed=True)
     return conn.execute(sql + " ORDER BY pe.penalty_date DESC, pe.id DESC", args).fetchall()
 
 
+# ------------------------------------------------------------------ admin: correct the DATE of a submitted report
+DATE_CHANGE_STATES = ("pending", "approved", "correction_requested")  # a rejected report already carries its own RED/-5: not movable
+
+
+def _enrolled_date(conn, session_id, participant_id):
+    r = conn.execute("SELECT enrolled_at FROM session_members WHERE session_id=? AND participant_id=?", (session_id, participant_id)).fetchone()
+    try:
+        return datetime.fromisoformat(r["enrolled_at"]).date() if r else None
+    except (TypeError, ValueError):
+        return None
+
+
+def missed_report_applies(conn, session, participant_id, d: date, now=None) -> bool:
+    """Would the deadline job treat a MISSING report for `d` as penalisable right now? (same conditions as deadlines.process_missed_reports)"""
+    now = now or config.now()
+    start, end = session_range(session)
+    from_date = db.get_setting(conn, "autored_from", "")
+    if not from_date or d.isoformat() < from_date or not (start <= d <= end) or report_deadline(conn, d) > now:
+        return False
+    enrolled = _enrolled_date(conn, session["id"], participant_id)
+    return not (enrolled and enrolled > d)
+
+
+def _penalty_would_be_created(conn, session, participant_id, d: date, now) -> bool:
+    if not missed_report_applies(conn, session, participant_id, d, now):
+        return False
+    if active_penalty(conn, participant_id, session["id"], d):
+        return False
+    return conn.execute("SELECT 1 FROM day_status WHERE participant_id=? AND session_id=? AND status_date=?", (participant_id, session["id"], d.isoformat())).fetchone() is None
+
+
+def check_date_change(conn, rep, session, new_date: date, now=None):
+    """
+    Validate moving report `rep` to `new_date` and describe the consequences (used by the confirmation screen AND by the real change).
+    Raises ValidationError when the move is not allowed. A date change can never bypass the deadline rules:
+      * a participant-submitted report may only move to a date it could still have been submitted for ON TIME at its original
+        submission moment (original timestamp < that date's deadline, and not a date after the day it was submitted);
+      * nothing can be moved to a future date, outside the session, or onto a date that already has a report.
+    """
+    now = now or config.now()
+    if rep["status"] not in DATE_CHANGE_STATES:
+        raise ValidationError(f"A {rep['status']} report cannot be moved. Only pending, approved or correction-requested reports can.")
+    old = parse_date(rep["report_date"])
+    if new_date == old:
+        raise ValidationError("The new date is the same as the current date.")
+    start, end = session_range(session)
+    if not (start <= new_date <= end):
+        raise ValidationError(f"{new_date} is outside the session ({start} to {end}).")
+    if new_date > now.date():
+        raise ValidationError("A report cannot be moved to a future date.")
+    if conn.execute("SELECT 1 FROM session_finalized WHERE session_id=?", (session["id"],)).fetchone():
+        raise ValidationError("This session is finalised: its results and badges are frozen, so reports can no longer be moved.")
+    if get_report(conn, rep["participant_id"], session["id"], new_date):
+        raise ValidationError(f"The participant already has a report for {new_date}; two reports for one date are not allowed.")
+    submitted = datetime.fromisoformat(rep["submitted_at"])
+    if not rep["entered_by_admin"]:
+        if new_date > submitted.astimezone(config.TZ).date():
+            raise ValidationError("A report cannot be moved to a date after the day it was submitted.")
+        deadline = report_deadline(conn, new_date)
+        if submitted >= deadline:
+            raise ValidationError(f"It was submitted on {submitted.astimezone(config.TZ):%d %b %H:%M}, after the {deadline:%d %b %H:%M} IST deadline "
+                                  f"for {new_date:%d %b}. Moving it there would bypass the deadline.")
+    pid = rep["participant_id"]
+    new_pen = active_penalty(conn, pid, session["id"], new_date)
+    return {"old": old, "new": new_date, "submitted_at": submitted, "status": rep["status"],
+            "old_will_be_penalised": _penalty_would_be_created(conn, session, pid, old, now),
+            "new_auto_red_reversed": bool(new_pen and new_pen["kind"] == "wasted" and new_pen["trigger_action"] == "deadline_missed"),
+            "new_other_penalty": bool(new_pen and not (new_pen["kind"] == "wasted" and new_pen["trigger_action"] == "deadline_missed"))}
+
+
+def _reverse_missed_penalty_for_date_change(conn, participant_id, session, d: date, admin_id):
+    """A report now exists on `d`: an automatic missed-report RED there was wrong, so undo it (audited)."""
+    p = active_penalty(conn, participant_id, session["id"], d)
+    if p is None or p["kind"] != "wasted" or p["trigger_action"] != "deadline_missed":
+        return False
+    conn.execute("UPDATE penalties SET status='reversed', reversed_by=?, reversed_at=?, reversal_reason=? WHERE id=?",
+                 (admin_id, config.now_iso(), "Date correction: a report now exists for this date", p["id"]))
+    conn.execute("DELETE FROM day_status WHERE participant_id=? AND session_id=? AND status_date=? AND status='RED' AND reason LIKE 'red-penalty:%'",
+                 (participant_id, session["id"], d.isoformat()))
+    db.audit(conn, admin_id, "penalty_reverse", "penalty", p["id"], {"reason": "date correction", "date": d.isoformat()})
+    return True
+
+
+def change_report_date(conn, report_id, new_date: date, admin_id, reason, now=None):
+    """
+    Move a submitted report to another date, atomically. The original submission timestamp, content and history are kept;
+    the move itself is recorded in report_history, report_date_changes and the audit log. Everything derived (status, points,
+    streaks, penalties) follows automatically; the two penalty rules that are STORED facts are fixed here:
+      * the old date, now without a report, gets the automatic RED -5 if the deadline job would have given it one;
+      * an automatic missed-report RED on the new date is reversed, because a report now exists there.
+    """
+    now = now or config.now()
+    reason = clean_text(reason or "", 300, "Reason")
+    if not reason:
+        raise ValidationError("A reason is required.")
+    with db.transaction(conn):
+        rep = get_report_by_id(conn, report_id)
+        if rep is None:
+            raise ValidationError("Report not found.")
+        session = db.get_session(conn, rep["session_id"])
+        info = check_date_change(conn, rep, session, new_date, now)
+        old, pid = info["old"], rep["participant_id"]
+        conn.execute("UPDATE daily_reports SET report_date=?, updated_at=? WHERE id=?", (new_date.isoformat(), config.now_iso(), report_id))
+        _history(conn, report_id, "date_changed", admin_id, f"{old} -> {new_date}: {reason}")
+        conn.execute("INSERT INTO report_date_changes(report_id, participant_id, session_id, old_date, new_date, admin_id, reason, original_submitted_at, changed_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?)", (report_id, pid, session["id"], old.isoformat(), new_date.isoformat(), admin_id, reason,
+                                                     rep["submitted_at"], config.now_iso()))
+        db.audit(conn, admin_id, "report_date_changed", "report", report_id,
+                 {"participant": pid, "old_date": old.isoformat(), "new_date": new_date.isoformat(), "reason": reason, "original_submitted_at": rep["submitted_at"]})
+        reversed_new = _reverse_missed_penalty_for_date_change(conn, pid, session, new_date, admin_id)
+        sync_partial_penalty(conn, pid, session, old)
+        sync_partial_penalty(conn, pid, session, new_date)
+        penalised = missed_report_applies(conn, session, pid, old, now) and apply_missed_report_red(conn, pid, session, old)
+    return {**info, "old_penalised": penalised, "new_auto_red_reversed": reversed_new}
+
+
 # ------------------------------------------------------------------ statistics
 @dataclass
 class DayRecord:
@@ -451,6 +776,8 @@ class DayRecord:
     penalty: int = 0
     future: bool = False
     report_id: int = None
+    target_minutes: int = None      # the daily target that applied on this date
+    frozen: bool = False            # a Streak Freeze protected the streak on this (missed) day; its status/penalty are unchanged
 
 
 @dataclass
@@ -485,18 +812,25 @@ class Summary:
     exercise_points_total: int = 0
     study_points_total: int = 0
     subject_points_total: int = 0
+    bonus_points: int = 0               # session-milestone bonus points (stored awards)
+    adjustment_total: int = 0           # admin custom point adjustments (active ones only); separate from penalties and automatic scoring
+    freeze_stock: int = 0               # Streak Freezes available now
+    freezes_earned: tuple = ()          # dates on which a freeze was earned
+    freezes_used: tuple = ()            # dates a freeze protected
+    streak_reached: dict = field(default_factory=dict)  # streak length -> first date reached
 
     @property
     def net_points(self) -> int:
-        return self.gross_points - self.penalty_total
+        return self.gross_points + self.bonus_points + self.adjustment_total - self.penalty_total
 
 
 def build_summaries(conn, session, today=None, only_active=True):
     """Compute every statistic from the database for one session (single source of truth)."""
     today = today or config.today()
-    rules = rules_of(session)
     start, end = session_range(session)
     sid = session["id"]
+    sched = target_schedule(conn, sid)  # each calendar day is graded against the target that applied to THAT day
+    rules_by_day = {d: rules_on(session, sched, d) for d in scoring.daterange(start, end)}
     members = ppl.list_members(conn, sid, only_active=only_active)
 
     reports, overrides, penalties = {}, {}, {}
@@ -510,6 +844,22 @@ def build_summaries(conn, session, today=None, only_active=True):
     pen_total = {}
     for (pid, _), amt in penalties.items():
         pen_total[pid] = pen_total.get(pid, 0) + amt
+    bonus = {r["participant_id"]: r["pts"] for r in conn.execute(
+        "SELECT participant_id, SUM(points) AS pts FROM milestone_awards WHERE session_id=? AND scope='session' GROUP BY participant_id", (sid,))}
+    try:
+        freeze_every = max(0, int(db.get_setting(conn, "freeze_every", "7")))
+    except ValueError:
+        freeze_every = 7
+    adjust = {r["participant_id"]: r["t"] for r in conn.execute(
+        "SELECT participant_id, SUM(amount) AS t FROM point_adjustments WHERE session_id=? AND status='active' GROUP BY participant_id", (sid,))}
+    try:
+        freeze_from = date.fromisoformat(db.get_setting(conn, "freeze_from", ""))
+    except ValueError:
+        freeze_from = None
+    now_ = config.now()
+    open_days = set()  # yesterday is still open for reporting until the deadline: it neither breaks nor counts yet
+    if today == now_.date() and start <= today - timedelta(days=1) and now_ < report_deadline(conn, today - timedelta(days=1)):
+        open_days.add(today - timedelta(days=1))
 
     out = []
     last = min(end, today)
@@ -525,6 +875,7 @@ def build_summaries(conn, session, today=None, only_active=True):
             future = d > today
             approved = rep is not None and rep["status"] == "approved"
             minutes = total_minutes(rep) if approved else 0
+            rules = rules_by_day[d]
             st = scoring.day_status(rep["status"] if rep else None, minutes, rules, override)
             if future:
                 st = override or scoring.EMPTY
@@ -534,7 +885,7 @@ def build_summaries(conn, session, today=None, only_active=True):
                 pts = scoring.compute_daily_points(minutes, rep["exercise_count"], rep["physics_q"],
                                                    rep["chemistry_q"], rep["biology_q"], rules)
             rec = DayRecord(d, st, source, rep["status"] if rep else None, minutes, pts,
-                            penalties.get(key, 0), future, rep["id"] if rep else None)
+                            penalties.get(key, 0), future, rep["id"] if rep else None, rules.full_green_minutes)
             s.days[d] = rec
             statuses[d] = st
             if future:
@@ -572,7 +923,13 @@ def build_summaries(conn, session, today=None, only_active=True):
                 countable += 1
         s.penalty_total = pen_total.get(pid, 0)
         s.avg_minutes = (s.verified_minutes / countable) if countable else 0.0
-        s.current_streak, s.longest_streak = scoring.compute_streaks(statuses, start, end, today)
+        sim = scoring.simulate_streaks(statuses, start, end, today, freeze_every, open_days, freeze_from)
+        s.current_streak, s.longest_streak = sim.current, sim.longest
+        s.freeze_stock, s.freezes_earned, s.freezes_used, s.streak_reached = sim.stock, sim.earned, sim.frozen, sim.reached
+        for fd in sim.frozen:
+            s.days[fd].frozen = True
+        s.bonus_points = bonus.get(pid, 0)
+        s.adjustment_total = adjust.get(pid, 0)
         out.append(s)
     return out
 

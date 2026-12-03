@@ -22,7 +22,12 @@
 
 **Design/behaviour notes**
 * The creator name uses small-capital letters ("Aʀcᴀɴᴇ"); they are drawn from a bundled 3 KB font so they look the same everywhere, as larger capitals rather than tiny ones.
-* Preferences (theme, opening scene, reduced motion) are stored in the visitor's browser. In private-browsing mode the opening scene may show again on each visit.
+* Preferences (opening scene, reduced motion) are stored in the visitor's browser. In private-browsing mode the opening scene may show again on each visit.
 * Public pages are cached for 5 seconds, so a freshly approved report can take a few seconds to appear.
 * Dr. Arc only reflects study progress; it gives no medical advice.
 * Reminders and the nightly backup only run while the service is awake.
+* Milestone awards, badges and finalised results are permanent once written; correcting a report later does not revoke them.
+* A session's automatic finalisation, badge messages and the admin summary need the bot to be awake after 10:00 IST on the day after the session ends (it catches up when it wakes). The group announcement and image report arrive in a later phase.
+* Streak Freezes and milestones are computed from the stored reports; a participant can see a streak change if an admin corrects an old report (the freeze ledger voids, never deletes, events that stop being true).
+* Target checklists are ticked in Telegram; the public website shows them read-only (participant login arrives with profile photos). Pictures are stored in the database and left out of backups by default (`backup_include_media`).
+* The Creator page animation was measured only in a software-rendered desktop browser, not on real phones; with reduced motion, JavaScript off or the opening scene set to "never" it is a still page.

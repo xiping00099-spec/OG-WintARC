@@ -379,7 +379,167 @@ def _import_legacy(conn, session_id):
     log.info("Imported legacy data: %s participants, %s daily logs", n_people, n_logs)
 
 
-MIGRATIONS = [(1, _migration_1)]  # append (2, fn), (3, fn)... for future schema changes
+def _column_exists(conn, table, column) -> bool:
+    try:
+        conn.execute(f"SELECT {column} FROM {table} LIMIT 0")
+        return True
+    except Exception:  # noqa: BLE001 - sqlite3 / libsql / compat layer all raise different classes
+        return False
+
+
+def _migration_2(conn):
+    """
+    Phase-1 upgrade. PURELY ADDITIVE and safe to re-run: nothing is deleted, no existing row is rewritten.
+      * target_schedule : effective-dated daily study target (history of every change)
+      * penalties.trigger_action : what caused a penalty (deadline_missed, report_rejected, manual_red, ...)
+      * bot_settings : report deadline (10:00 next day), 09:30 reminder, and the automatic-RED start date
+    Every existing session gets one baseline target row = the target it already uses, valid from its start date,
+    so all historical days keep the target that applied to them.
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS target_schedule(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL REFERENCES sessions(id),
+        effective_date TEXT NOT NULL,
+        full_green_minutes INTEGER NOT NULL CHECK(full_green_minutes > 0),
+        set_by INTEGER NOT NULL DEFAULT 0,
+        set_at TEXT NOT NULL,
+        reason TEXT,
+        UNIQUE(session_id, effective_date))""")
+    for s in conn.execute("SELECT id, start_date, full_green_minutes FROM sessions").fetchall():
+        conn.execute("INSERT OR IGNORE INTO target_schedule(session_id, effective_date, full_green_minutes, set_by, set_at, reason) "
+                     "VALUES(?,?,?,0,?,?)", (s["id"], s["start_date"], s["full_green_minutes"], config.now_iso(),
+                                             "Baseline: the target the session already used (migration v2)"))
+    if not _column_exists(conn, "penalties", "trigger_action"):
+        conn.execute("ALTER TABLE penalties ADD COLUMN trigger_action TEXT")
+    defaults = dict(config.DEFAULT_BOT_SETTINGS)
+    # Automatic RED for missed reports starts on the day of the upgrade, NEVER retroactively: days that
+    # already passed under the old rules (no automatic penalty) must not be penalised now.
+    defaults["autored_from"] = config.today().isoformat()
+    for k, v in defaults.items():
+        if k in ("report_deadline_time", "rem_deadline_enabled", "rem_deadline_time", "autored_from"):
+            conn.execute("INSERT OR IGNORE INTO bot_settings(key, value) VALUES(?,?)", (k, v))
+
+
+# Defaults for the achievement system. They are only SEEDED (INSERT OR IGNORE); afterwards the database rows are the truth and
+# admins edit them (/milestones, /setmilestone, /ranks, /setrank). Nothing in the code reads these constants after seeding.
+DEFAULT_SESSION_HOUR_MILESTONES = [(25, 2), (50, 3), (100, 5), (150, 7), (200, 10), (300, 15), (500, 25)]    # hours -> bonus points
+DEFAULT_SESSION_STREAK_MILESTONES = [(3, 1), (7, 3), (14, 5), (21, 7), (30, 10), (50, 15), (100, 25)]       # days -> bonus points
+DEFAULT_LIFETIME_HOUR_MILESTONES = [50, 100, 250, 500, 1000, 2000]                                           # badge only
+DEFAULT_LIFETIME_STREAK_MILESTONES = [7, 14, 30, 60, 100]                                                    # badge only
+DEFAULT_RANKS = [  # key, name, min session points, colour, how to earn
+    ("initiate", "Initiate", 0, "#9a93b4", "Everyone starts here."),
+    ("disciplined", "Disciplined", 40, "#7aa2f7", "Show up consistently: reach 40 session points."),
+    ("warrior", "Warrior", 100, "#a78bfa", "Reach 100 session points."),
+    ("elite", "Elite", 180, "#c084fc", "Reach 180 session points."),
+    ("legend", "Legend", 260, "#e0b84a", "Reach 260 session points."),
+    ("arcane", "Arcane", 340, "#f0d48a", "Reach 340 session points: the highest rank."),
+]
+
+
+def _migration_3(conn):
+    """
+    Phase-2 upgrade (milestones, ranks, badges, streak freeze, session results). PURELY ADDITIVE and safe to re-run:
+    only new tables and new settings; no existing row is touched.
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS milestone_defs(
+        key TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK(scope IN ('session','lifetime')), kind TEXT NOT NULL CHECK(kind IN ('hours','streak')),
+        threshold INTEGER NOT NULL CHECK(threshold > 0), bonus_points INTEGER NOT NULL DEFAULT 0 CHECK(bonus_points >= 0),
+        title TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS milestone_awards(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, participant_id INTEGER NOT NULL REFERENCES participants(id),
+        milestone_key TEXT NOT NULL, scope TEXT NOT NULL, session_id INTEGER NOT NULL DEFAULT 0,
+        points INTEGER NOT NULL DEFAULT 0, unlocked_on TEXT NOT NULL, awarded_at TEXT NOT NULL, notified_at TEXT,
+        UNIQUE(participant_id, milestone_key, session_id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_awards_session ON milestone_awards(session_id, participant_id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS rank_defs(
+        key TEXT PRIMARY KEY, name TEXT NOT NULL, min_points INTEGER NOT NULL CHECK(min_points >= 0), color TEXT NOT NULL,
+        description TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS badges(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, participant_id INTEGER NOT NULL REFERENCES participants(id),
+        session_id INTEGER NOT NULL REFERENCES sessions(id), badge_key TEXT NOT NULL, title TEXT NOT NULL, detail TEXT,
+        awarded_at TEXT NOT NULL, UNIQUE(participant_id, session_id, badge_key))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS session_results(
+        session_id INTEGER NOT NULL REFERENCES sessions(id), participant_id INTEGER NOT NULL REFERENCES participants(id),
+        final_rank INTEGER NOT NULL, net_points INTEGER NOT NULL, gross_points INTEGER NOT NULL, bonus_points INTEGER NOT NULL,
+        penalty_total INTEGER NOT NULL, verified_minutes INTEGER NOT NULL, longest_streak INTEGER NOT NULL,
+        green_days INTEGER NOT NULL, half_days INTEGER NOT NULL, red_days INTEGER NOT NULL, approved_reports INTEGER NOT NULL,
+        questions_total INTEGER NOT NULL, milestones INTEGER NOT NULL, rank_key TEXT, PRIMARY KEY(session_id, participant_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS session_finalized(
+        session_id INTEGER PRIMARY KEY REFERENCES sessions(id), finalized_at TEXT NOT NULL, summary TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS streak_freeze_ledger(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, participant_id INTEGER NOT NULL REFERENCES participants(id),
+        session_id INTEGER NOT NULL REFERENCES sessions(id), event TEXT NOT NULL CHECK(event IN ('earned','used')),
+        event_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','void')),
+        void_reason TEXT, created_at TEXT NOT NULL, notified_at TEXT,
+        UNIQUE(participant_id, session_id, event, event_date))""")
+    order = 0
+    for hours, pts in DEFAULT_SESSION_HOUR_MILESTONES:
+        order += 1
+        conn.execute("INSERT OR IGNORE INTO milestone_defs(key, scope, kind, threshold, bonus_points, title, sort_order) VALUES(?,?,?,?,?,?,?)",
+                     (f"s_hours_{hours}", "session", "hours", hours, pts, f"{hours} study hours", order))
+    for days, pts in DEFAULT_SESSION_STREAK_MILESTONES:
+        order += 1
+        conn.execute("INSERT OR IGNORE INTO milestone_defs(key, scope, kind, threshold, bonus_points, title, sort_order) VALUES(?,?,?,?,?,?,?)",
+                     (f"s_streak_{days}", "session", "streak", days, pts, f"{days}-day streak", order))
+    for hours in DEFAULT_LIFETIME_HOUR_MILESTONES:
+        order += 1
+        conn.execute("INSERT OR IGNORE INTO milestone_defs(key, scope, kind, threshold, bonus_points, title, sort_order) VALUES(?,?,?,?,0,?,?)",
+                     (f"l_hours_{hours}", "lifetime", "hours", hours, f"{hours} lifetime hours", order))
+    for days in DEFAULT_LIFETIME_STREAK_MILESTONES:
+        order += 1
+        conn.execute("INSERT OR IGNORE INTO milestone_defs(key, scope, kind, threshold, bonus_points, title, sort_order) VALUES(?,?,?,0+?,0,?,?)",
+                     (f"l_streak_{days}", "lifetime", "streak", days, f"{days}-day lifetime streak", order))
+    for i, (key, name, pts, color, how) in enumerate(DEFAULT_RANKS):
+        conn.execute("INSERT OR IGNORE INTO rank_defs(key, name, min_points, color, description, sort_order) VALUES(?,?,?,?,?,?)",
+                     (key, name, pts, color, how, i))
+    # Sessions that END after the upgrade are finalised automatically (results + badges); older ones only on request (/finalize).
+    # A database that already has history is upgraded with milestones OFF: turning them on awards bonus points for hours/streaks
+    # already reached this session, which an admin should decide (/milestones on). A brand-new database starts with them on.
+    upgrading = _has_table(conn, "participants") and conn.execute("SELECT COUNT(*) FROM participants").fetchone()[0] > 0
+    for k, v in (("freeze_every", "7"), ("comeback_gap_days", "3"), ("comeback_run_days", "5"), ("finalize_from", config.today().isoformat()),
+                 ("freeze_from", config.today().isoformat()), ("milestones_enabled", "0" if upgrading else "1")):
+        conn.execute("INSERT OR IGNORE INTO bot_settings(key, value) VALUES(?,?)", (k, v))
+
+
+def _migration_4(conn):
+    """
+    Phase-2.5 upgrade: personal target checklists (+ images), admin point adjustments, report date corrections.
+    PURELY ADDITIVE and safe to re-run. The old `daily_targets` / `target_history` tables are kept untouched (they are history).
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS media(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, mime TEXT NOT NULL,
+        width INTEGER NOT NULL, height INTEGER NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
+        data TEXT NOT NULL, owner_participant_id INTEGER, created_at TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS target_lists(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, participant_id INTEGER NOT NULL REFERENCES participants(id),
+        session_id INTEGER NOT NULL REFERENCES sessions(id), target_date TEXT NOT NULL,
+        media_id INTEGER REFERENCES media(id), is_late INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1,
+        hidden INTEGER NOT NULL DEFAULT 0, hidden_by INTEGER, hidden_reason TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(participant_id, session_id, target_date))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS target_items(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, list_id INTEGER NOT NULL REFERENCES target_lists(id), position INTEGER NOT NULL,
+        text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0,1)), done_at TEXT, created_at TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_target_items_list ON target_items(list_id, position)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS target_list_history(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, list_id INTEGER NOT NULL REFERENCES target_lists(id), version INTEGER NOT NULL,
+        snapshot TEXT NOT NULL, actor_id INTEGER, created_at TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS point_adjustments(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, participant_id INTEGER NOT NULL REFERENCES participants(id),
+        session_id INTEGER NOT NULL REFERENCES sessions(id), amount INTEGER NOT NULL CHECK(amount <> 0),
+        reason TEXT NOT NULL, admin_id INTEGER NOT NULL, effective_date TEXT NOT NULL, created_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','reversed')),
+        reversed_by INTEGER, reversed_at TEXT, reversal_reason TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_adjust_session ON point_adjustments(session_id, participant_id, status)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS report_date_changes(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER NOT NULL REFERENCES daily_reports(id),
+        participant_id INTEGER NOT NULL REFERENCES participants(id), session_id INTEGER NOT NULL REFERENCES sessions(id),
+        old_date TEXT NOT NULL, new_date TEXT NOT NULL, admin_id INTEGER NOT NULL, reason TEXT NOT NULL,
+        original_submitted_at TEXT NOT NULL, changed_at TEXT NOT NULL)""")
+    for k, v in (("adjust_max", "500"), ("checklist_max_items", "20"), ("backup_include_media", "0")):
+        conn.execute("INSERT OR IGNORE INTO bot_settings(key, value) VALUES(?,?)", (k, v))
+
+
+MIGRATIONS = [(1, _migration_1), (2, _migration_2), (3, _migration_3), (4, _migration_4)]  # append (5, fn)... for future schema changes
 
 
 def schema_version(conn) -> int:
@@ -468,10 +628,27 @@ def create_session(conn, name, session_number, group_name, start_date, end_date,
         cur = conn.execute(
             f"INSERT INTO sessions({','.join(cols)}, is_active) VALUES({','.join('?' * len(cols))}, ?)",
             vals + [1 if make_active else 0])
+        # The new session starts from the target its source session ended with (not the source's original column value).
+        if copy_rules_from is not None:
+            minutes = latest_target_minutes(conn, copy_rules_from)
+            if minutes:
+                conn.execute("UPDATE sessions SET full_green_minutes=? WHERE id=?", (minutes, cur.lastrowid))
+        row = conn.execute("SELECT full_green_minutes FROM sessions WHERE id=?", (cur.lastrowid,)).fetchone()
+        conn.execute("INSERT OR IGNORE INTO target_schedule(session_id, effective_date, full_green_minutes, set_by, set_at, reason) "
+                     "VALUES(?,?,?,0,?,?)", (cur.lastrowid, start_date, row[0], config.now_iso(), "Baseline at session creation"))
     return cur.lastrowid
 
 
+def latest_target_minutes(conn, session_id):
+    """The most recent (highest effective date) daily target of a session, or None."""
+    row = conn.execute("SELECT full_green_minutes FROM target_schedule WHERE session_id=? "
+                       "ORDER BY effective_date DESC, id DESC LIMIT 1", (session_id,)).fetchone()
+    return int(row[0]) if row else None
+
+
 def update_session(conn, session_id, **fields):
+    if "full_green_minutes" in fields:  # would silently re-grade history; targets change through the effective-dated schedule only
+        raise ValueError("Change the daily target with reports.set_daily_target(): it is effective-dated and keeps history intact.")
     for k in fields:
         if k not in SESSION_COLUMNS:
             raise ValueError(f"Unknown session setting: {k}")
@@ -489,44 +666,6 @@ def activate_session(conn, session_id):
     with transaction(conn):
         conn.execute("UPDATE sessions SET is_active=0 WHERE is_active=1")
         conn.execute("UPDATE sessions SET is_active=1, archived=0 WHERE id=?", (session_id,))
-
-
-def repair_session_from(conn, source_id, target_id, actor_id):
-    """Copy rules and active membership into an existing session, then activate it.
-
-    Dates and identity fields on the target are preserved. No reports, targets, penalties,
-    attendance, or historical rows are deleted or copied.
-    """
-    if int(source_id) == int(target_id):
-        raise ValueError("Source and target sessions must be different.")
-    source = get_session(conn, source_id)
-    target = get_session(conn, target_id)
-    if source is None or target is None:
-        raise ValueError("Source or target session was not found.")
-
-    rule_fields = [k for k in SESSION_COLUMNS if k not in
-                   ("name", "group_name", "start_date", "end_date")]
-    fields = {k: source[k] for k in rule_fields}
-    members = conn.execute(
-        "SELECT m.participant_id FROM session_members m "
-        "JOIN participants p ON p.id=m.participant_id "
-        "WHERE m.session_id=? AND m.is_active=1 AND p.is_active=1",
-        (source_id,),
-    ).fetchall()
-
-    with transaction(conn):
-        update_session(conn, target_id, **fields)
-        for member in members:
-            conn.execute(
-                "INSERT INTO session_members(session_id, participant_id, enrolled_at) VALUES(?,?,?) "
-                "ON CONFLICT(session_id, participant_id) DO UPDATE SET is_active=1, removed_at=NULL",
-                (target_id, member[0], config.now_iso()),
-            )
-        conn.execute("UPDATE sessions SET is_active=0 WHERE is_active=1")
-        conn.execute("UPDATE sessions SET is_active=1, archived=0 WHERE id=?", (target_id,))
-        audit(conn, actor_id, "session_repair_copy", "session", target_id,
-              {"source_session_id": int(source_id), "copied_members": len(members), "copied_rules": rule_fields})
-    return len(members)
 
 
 # --------------------------------------------------------------------- settings, audit, tokens

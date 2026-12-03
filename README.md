@@ -66,8 +66,8 @@ python run.py                                           # bot + website → http
 Read automatically on Render: `RENDER`, `RENDER_EXTERNAL_URL`, `PORT`. Startup problems (no admins, no password, database on a temporary disk) are listed as `SETUP:` lines in the log, in the admins' Telegram startup message and on the website's Admin page.
 
 ## 4. Daily flow
-1. **Targets** (`/target`): due by **09:00 IST on the day they apply to** (can be entered the evening before, edited until 09:00; every version is kept).
-2. **Report** (`/report`): today or yesterday (configurable window). Durations like `7:30`, `7h30m`, `450m` — a bare `8` is rejected because it is ambiguous. The participant sees **provisional** points.
+1. **Targets** (`/target`): a personal **checklist** (tasks sent one by one, optionally a target image), previewed and confirmed; due by **09:00 IST on the day they apply to**, can be entered the evening before and edited until 09:00 (every version is kept); tick tasks with `/mytargets`. Checklist progress is separate from points and streaks. See `PHASE2_5-UPGRADE.md`.
+2. **Report** (`/report`): today at any time, and **yesterday until 10:00 IST** (the deadline is configurable; see `PHASE1-UPGRADE.md`). Durations like `7:30`, `7h30m`, `450m` — a bare `8` is rejected because it is ambiguous. The participant sees **provisional** points.
 3. **Approval:** admin panel → *Pending reports* → Approve / Reject / Request correction (reason required). Only **approved** reports count anywhere.
 4. Participants can resubmit while *pending / rejected / correction requested*. Approved reports are changed only by admins (*Correct a report*); points are **recomputed, never added again**.
 
@@ -76,14 +76,17 @@ Read automatically on Render: `RENDER`, `RENDER_EXTERNAL_URL`, `PORT`. Startup p
 * Exercise: 1 point per session, max 2/day. Subjects: 1 point each for ≥15 Physics / Chemistry / Biology questions (max 3).
 * **Net = gross − active penalties.** Points are never stored; they are derived from approved reports, so edits can't double count.
 * **Penalties** (ledger, one active penalty per participant per day, admin confirmation, reversible with audit): wasted −5, partial −2, health −3 *only if the health-penalty policy is switched on* (default **off**; health days are a separate HEALTH status without deduction). The partial-day −2 is created when a partial report is **approved**, removed if a correction makes it a full day, never duplicated by edits, never re-applied after an admin reversed it.
+* **Missing report:** no report by the deadline (10:00 IST next day) → the day is marked RED with the wasted-day penalty, **once**, automatically (from the configured start date; never retroactively). A report that is merely *pending approval* is not missing. **Rejecting a report** or **manually marking RED** also applies exactly one such penalty (never doubled).
+* **Streak Freeze, milestones, ranks, badges** (see `PHASE2-UPGRADE.md`): a freeze saves a streak for one missed day (never the penalty, never two days in a row); milestones give bonus points for hours and streaks; ranks follow current-session points; badges are permanent.
+* **Daily target** changes by effective date (`/settarget 4h 2026-11-25`); earlier days keep the target they had.
 * **Statuses:** GREEN, HALF, RED, EMPTY, PENDING, HEALTH. Admin override needs a reason and is audited; statuses never change points.
-* **Streak** = consecutive GREEN days. Future days are ignored; today never breaks a streak while EMPTY/PENDING; a HEALTH, HALF, RED or missing past day ends it.
+* **Streak** = consecutive GREEN-or-HALF days. Future days are ignored; today never breaks a streak while EMPTY/PENDING; a HEALTH, RED or missing past day ends it. **GREEN and HALF days both keep the streak alive.**
 * **Average study** = verified minutes ÷ elapsed days. **Leaderboard ties** → net, hours, longest streak, name, ID.
 
 ## 6. Telegram commands
-Participants: `/start /menu /register /target /report /profile /points /history /leaderboard (/board) /rules /rename /chart /dashboard /myid /cancel`
-Admins (private chat): `/admin` plus `/addp /import /editp /link /logreport /penalty /status /newsession /sessions /activate /export /backup /audit` (`/backup group` sends a backup to the backup group now; `/chatid` shows a chat's ID, admins only, works in groups).
-Sessions: `/newsession 3 2026-12-01 2026-12-31 copy` creates Session 3 (rules copied, members enrolled with `copy`). If a session already exists and needs its rules/members copied into it, admins can use `/copysession <source_session_id> <target_session_id>`; it requires confirmation, preserves the target date range, activates the target, and does not delete reports or history. Older sessions stay in the database and can be viewed on the website with `?s=<session id>`.
+Participants: `/start /menu /register /target /mytargets /targethistory /achievements /ranks /report /profile /points /history /leaderboard (/board) /rules /rename /chart /dashboard /myid /cancel`
+Admins (private chat): `/admin` plus `/addp /import /editp /link /logreport /penalty /status /newsession /sessions /activate /export /backup /audit /settarget /milestones /setmilestone /setrank /finalize /adjust /adjustments /revokeadjust /movereport /hidetarget /unhidetarget` (`/backup group` sends a backup to the backup group now; `/chatid` shows a chat's ID, admins only, works in groups).
+Sessions: `/newsession 3 2026-12-01 2026-12-31 copy` creates Session 3 (rules copied, members enrolled with `copy`); older sessions stay in the database and can be viewed on the website with `?s=<session id>`.
 
 ## 7. Website
 | Route | Page |

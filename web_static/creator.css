@@ -1,0 +1,141 @@
+/* creator.css - the Creator page only: cinematic Phoenix opening, sections, floating characters. Violet + gold on black. */
+
+/* ---------- the effect layers ---------- */
+.cr{position:relative}
+.cr-fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:70}
+.phx-fly{position:fixed;left:0;top:0;z-index:75;opacity:0;pointer-events:none;will-change:transform;transform-origin:50% 50%}
+/* a static radial-gradient halo instead of an animated CSS filter (filters on moving, animating SVG re-render every frame: costly on phones) */
+.phx-fly::before{content:"";position:absolute;inset:-28%;border-radius:50%;background:radial-gradient(closest-side,rgba(167,139,250,.5),rgba(217,180,90,.16) 52%,transparent 74%)}
+.phx-fly .phx{position:relative;display:block;width:100%;height:auto}
+
+/* ---------- the entry gate (only when the cinematic will play) ---------- */
+.cr-gate{display:none;position:fixed;inset:0;z-index:80;place-items:center;text-align:center;padding:24px;
+  background:radial-gradient(70% 55% at 50% 45%,rgba(91,47,208,.34),rgba(9,6,15,.97) 70%),#09060f;transition:opacity .7s var(--ease),visibility .7s}
+html.cin-pending .cr-gate{display:grid}
+.cr-gate.leaving{opacity:0;visibility:hidden}
+.cr-gate-in{display:grid;justify-items:center;gap:14px;max-width:420px}
+.cr-sigil{position:relative;width:132px;height:132px;margin-bottom:10px;display:grid;place-items:center}
+.cr-sigil i{position:absolute;border-radius:50%}
+.cr-sigil .core{width:46px;height:46px;background:radial-gradient(circle at 38% 34%,#fff6cf,#e9c46a 45%,#8b5cf6 100%);box-shadow:0 0 40px 10px rgba(217,180,90,.35),0 0 90px 26px rgba(139,92,246,.4);animation:crPulse 2.8s ease-in-out infinite}
+.cr-sigil .r1{inset:14px;border:1px solid rgba(217,180,90,.45);animation:crSpin 18s linear infinite}
+.cr-sigil .r2{inset:0;border:1px solid rgba(167,139,250,.35);border-top-color:transparent;border-bottom-color:transparent;animation:crSpin 11s linear infinite reverse}
+.cr-gate .eyebrow{letter-spacing:.32em}
+.cr-gate-title{margin:0;font-size:clamp(1.8rem,6vw,2.6rem);font-weight:650;letter-spacing:-.01em;color:var(--ink)}
+.cr-enter{margin-top:10px;min-height:50px;padding:0 30px;border-radius:999px;border:1px solid rgba(217,180,90,.6);cursor:pointer;color:#fff;font:inherit;font-weight:600;font-size:1.02rem;letter-spacing:.02em;
+  background:linear-gradient(135deg,#8b5cf6,#5428c9);box-shadow:0 0 0 0 rgba(139,92,246,.5),0 10px 40px rgba(91,47,208,.45);transition:transform .25s var(--ease),box-shadow .3s var(--ease)}
+.cr-enter:hover,.cr-enter:focus-visible{transform:translateY(-2px);box-shadow:0 0 0 6px rgba(139,92,246,.18),0 14px 50px rgba(91,47,208,.6)}
+.cr-enter:active{transform:scale(.97)}
+.cr-skip{background:none;border:0;color:var(--muted);font:inherit;font-size:.9rem;cursor:pointer;padding:10px 14px;min-height:44px;border-radius:10px}
+.cr-skip:hover,.cr-skip:focus-visible{color:var(--ink)}
+html.cr-lock{overflow:hidden;scrollbar-gutter:stable}
+
+/* ---------- content: held back while the cinematic is pending, with a fail-safe if the script never arrives ---------- */
+html.cin-pending .cr-content{visibility:hidden;opacity:0}
+html.cin-pending:not(.cr-armed) .cr-content{animation:crFailsafe 0s 4s forwards}
+html.cin-pending:not(.cr-armed) .cr-gate{animation:crGateFailsafe 0s 4s forwards}
+@keyframes crFailsafe{to{visibility:visible;opacity:1}}
+@keyframes crGateFailsafe{to{display:none;visibility:hidden}}
+html.cr-live .cr-hero>*{animation:crIn .9s var(--ease) both}
+html.cr-live .cr-hero>:nth-child(2){animation-delay:.12s}html.cr-live .cr-hero>:nth-child(3){animation-delay:.22s}
+html.cr-live .cr-hero>:nth-child(4){animation-delay:.32s}html.cr-live .cr-hero>:nth-child(5){animation-delay:.44s}
+html.cr-live .cr-hero>:nth-child(6){animation-delay:.58s}
+html.cr-live .cr-hero>.cr-perch{animation:none}
+@keyframes crIn{from{opacity:0;transform:translateY(22px)}to{opacity:1;transform:none}}  /* opacity + transform only: blur is costly to animate */
+
+/* ---------- hero ---------- */
+.cr-hero{text-align:center;padding:clamp(16px,5vw,56px) 0 clamp(28px,6vw,64px);position:relative}
+.cr-perch{position:relative;width:clamp(170px,36vw,250px);margin:0 auto clamp(4px,1.4vw,12px);aspect-ratio:210/170}
+.cr-perch::before{content:"";position:absolute;inset:-22%;background:radial-gradient(closest-side,rgba(139,92,246,.36),rgba(217,180,90,.1) 55%,transparent 72%);opacity:0;pointer-events:none}
+html.cr-live .cr-perch::before{opacity:.9;animation:crAura 5.5s ease-in-out infinite alternate}
+.cr-perched{position:absolute;inset:0}
+.cr-perched .phx{display:block;width:100%;height:100%}
+html.cin-pending .cr-perched{opacity:0}
+.cr-hero .name{font-family:"Arc Name",var(--font);font-size:clamp(2.1rem,8vw,4.6rem);font-weight:700;letter-spacing:.01em;line-height:1.08;margin:6px 0 0;color:var(--ink);outline:none}
+.cr-hero .handle{display:inline-block;margin-top:14px;font-size:1.05rem;font-weight:550;color:var(--gold-2);padding:9px 20px;border-radius:999px;border:1px solid rgba(217,180,90,.4);background:rgba(217,180,90,.06);text-decoration:none;transition:background .25s var(--ease),border-color .25s var(--ease),transform .25s var(--ease)}
+.cr-hero .handle:hover,.cr-hero .handle:focus-visible{background:rgba(217,180,90,.13);border-color:rgba(217,180,90,.7);transform:translateY(-1px)}
+.cr-lead{max-width:640px;margin:clamp(22px,4vw,34px) auto 0;font-size:clamp(1.12rem,2.6vw,1.4rem);line-height:1.55;color:var(--ink-2);font-weight:400}
+.cr-cue{display:block;width:1px;height:44px;margin:clamp(22px,5vw,40px) auto 0;background:linear-gradient(var(--gold),transparent);opacity:.7;animation:crCue 2.4s ease-in-out infinite}
+
+/* ---------- sections ---------- */
+.cr-sec{position:relative;padding:clamp(28px,6vw,64px) 0}
+.cr-sec .head{margin-bottom:22px}
+.cr-belief{max-width:660px;margin:0 auto;text-align:center}
+.cr-belief p{font-size:1.12rem;line-height:1.65;color:var(--ink-2)}
+.cr-pillars{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:30px;text-align:left}
+.cr-pillar{padding:18px 18px 20px;border:1px solid var(--line);border-radius:var(--r);background:linear-gradient(180deg,rgba(139,92,246,.07),transparent 70%);transition:border-color .3s var(--ease),transform .3s var(--ease)}
+.cr-pillar:hover{border-color:rgba(217,180,90,.4);transform:translateY(-3px)}
+.cr-pillar svg{color:var(--gold);margin-bottom:12px}
+.cr-pillar b{display:block;font-weight:600;color:var(--ink)}
+.cr-pillar small{display:block;margin-top:4px;color:var(--muted);font-size:.9rem;line-height:1.4}
+.cr-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.cr-card{position:relative;padding:24px;border-radius:var(--r);border:1px solid var(--line);background:linear-gradient(160deg,rgba(139,92,246,.1),rgba(17,12,28,.6) 55%);overflow:hidden;transition:border-color .3s var(--ease),transform .3s var(--ease)}
+.cr-card::after{content:"";position:absolute;right:-40px;top:-40px;width:130px;height:130px;border-radius:50%;background:radial-gradient(closest-side,rgba(217,180,90,.14),transparent);pointer-events:none}
+.cr-card:hover{border-color:rgba(217,180,90,.35);transform:translateY(-3px)}
+.cr-card .eyebrow{color:var(--gold)}
+.cr-card h3{margin:6px 0 8px;font-size:1.25rem;font-weight:600;color:var(--ink)}
+.cr-card p{margin:0 0 14px;color:var(--ink-2);font-size:.98rem;line-height:1.55}
+.cr-links{display:flex;flex-wrap:wrap;gap:8px}
+.cr-links a{padding:6px 13px;border-radius:999px;border:1px solid var(--line-2);color:var(--accent-text);font-size:.85rem;text-decoration:none;transition:border-color .25s var(--ease),color .25s var(--ease)}
+.cr-links a:hover,.cr-links a:focus-visible{border-color:rgba(217,180,90,.6);color:var(--gold-2)}
+.cr-links .cmd{padding:6px 13px;border-radius:999px;border:1px dashed var(--line-2);color:var(--muted);font-size:.85rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.cr-contact{text-align:center;max-width:560px;margin:0 auto}
+.cr-contact p{font-size:1.02rem;color:var(--muted)}
+.cr-contact .doctor{margin:0 auto 14px}
+.cr-replay{margin-top:18px}
+html[data-motion=reduce] .cr-replay{display:none}
+
+/* ---------- floating characters ---------- */
+.cr-float{position:absolute;z-index:2;pointer-events:auto;cursor:pointer;width:var(--cw,84px);opacity:.92;
+  transform:translate3d(calc(var(--mx,0)*var(--depth,10)*1px),calc(var(--my,0)*var(--depth,10)*1px),0);transition:transform .5s var(--ease)}
+.cr-float::before{content:"";position:absolute;inset:-18% -12%;border-radius:50%;background:radial-gradient(closest-side,rgba(91,47,208,.42),transparent 72%);pointer-events:none}
+.cr-float>div{position:relative}
+.cr-float>div{animation:crBob var(--dur,7s) ease-in-out infinite alternate}
+.cr-float svg{display:block;width:100%;height:auto;overflow:visible}
+.cr-float.f-owl{--cw:76px;--depth:14;--dur:7.4s;right:2%;top:6%}
+.cr-float.f-fox{--cw:104px;--depth:-12;--dur:8.6s;right:3%;top:10px}
+.cr-float.f-phx{--cw:112px;--depth:18;--dur:6.4s;right:3%;top:2%}
+/* narrow screens: the characters sit IN the flow between sections, so they can never cover text */
+@media (max-width:900px){
+  .cr-float{position:relative;right:auto;left:auto;top:auto;display:block;margin:22px auto 0;width:var(--cw)}
+  .cr-float.f-owl{--cw:60px}.cr-float.f-fox{--cw:80px}.cr-float.f-phx{--cw:88px}
+}
+
+/* ---------- character life ---------- */
+.phx .phx-wing{animation:phxFlap .5s ease-in-out infinite alternate}
+.phx .phx-wing.far{animation-delay:-.09s;opacity:.92}
+.phx .phx-tail{transform-origin:70px 112px;animation:phxTail 1.1s ease-in-out infinite alternate}
+.phx.flying .phx-wing{animation-duration:.34s}
+.phx.perched .phx-wing{animation:phxRest 4.6s ease-in-out infinite alternate}
+.phx.perched .phx-wing.far{animation-delay:-.7s}
+.phx.perched .phx-tail{animation-duration:3.8s}
+.phx.perched .phx-head{transform-origin:160px 66px;animation:phxHead 5.5s ease-in-out infinite alternate}
+.poke .phx .phx-wing,.poke.f-phx .phx-wing{animation:phxFlap .16s ease-in-out 5 alternate}
+.owl .owl-lid{animation:crBlink 6.2s infinite}
+.owl .owl-pupil{transition:transform .25s var(--ease)}
+.poke .owl-eyes{animation:crWide .8s var(--ease)}
+.f-owl.poke>div{animation:crHop .7s var(--ease)}
+.fox .fox-tail{animation:crWag 3.4s ease-in-out infinite alternate}
+.fox .fox-head{transform-origin:44px 70px}
+.poke .fox .fox-tail{animation:crWag .22s ease-in-out 6 alternate}
+.poke .fox .fox-head{animation:crTilt .8s var(--ease)}
+@keyframes phxFlap{from{transform:rotate(16deg)}to{transform:rotate(-26deg)}}
+@keyframes phxRest{from{transform:rotate(30deg)}to{transform:rotate(40deg)}}
+@keyframes phxTail{from{transform:rotate(-3deg)}to{transform:rotate(5deg)}}
+@keyframes phxHead{from{transform:rotate(-1.5deg)}to{transform:rotate(2deg)}}
+@keyframes crBlink{0%,93%,100%{transform:scaleY(0)}95.5%{transform:scaleY(1)}}
+@keyframes crWide{35%{transform:scale(1.07);transform-origin:44px 44px}}
+@keyframes crHop{35%{transform:translateY(-12px)}}
+@keyframes crWag{from{transform:rotate(-7deg)}to{transform:rotate(9deg)}}
+@keyframes crTilt{40%{transform:rotate(-7deg)}75%{transform:rotate(4deg)}}
+@keyframes crBob{from{transform:translateY(-6px)}to{transform:translateY(7px)}}
+@keyframes crPulse{50%{transform:scale(1.12);box-shadow:0 0 52px 14px rgba(217,180,90,.42),0 0 110px 34px rgba(139,92,246,.48)}}
+@keyframes crSpin{to{transform:rotate(360deg)}}
+@keyframes crAura{from{opacity:.55;transform:scale(.96)}to{opacity:1;transform:scale(1.06)}}
+@keyframes crCue{0%,100%{transform:scaleY(.5);transform-origin:top;opacity:.35}50%{transform:scaleY(1);opacity:.85}}
+
+/* ---------- reduced motion: a still, complete page ---------- */
+@media (prefers-reduced-motion:reduce){.cr *,.cr-gate *,.cr-perch::before{animation:none!important;transition:none!important}.cr-float{transition:none}}
+html[data-motion=reduce] .cr *,html[data-motion=reduce] .cr-perch::before{animation:none!important;transition:none!important}
+html[data-motion=reduce] .cr-fx,html[data-motion=reduce] .phx-fly,html[data-motion=reduce] .cr-gate{display:none!important}
+html[data-motion=reduce] .cr-content{visibility:visible!important;opacity:1!important}
+html[data-motion=reduce] .phx .phx-wing{transform:rotate(22deg)}

@@ -143,7 +143,7 @@ def test_opening_scene_markup_and_accessibility(site):
                    'role="dialog" aria-modal="true"', "Session 02", "THE OG ASSOCIATION", "1 November 2026 – 30 November 2026"):
         assert needle in home, needle
     boot = text(get(site.base + "/static/boot.js"))
-    assert "introSeen" in boot and "'first'" in boot and "prefers-reduced-motion" in boot and "|| 'light'" in boot  # first visit only, light default
+    assert "introSeen" in boot and "'first'" in boot and "prefers-reduced-motion" in boot and "setAttribute('data-theme', 'dark')" in boot and "'light'" not in boot  # first visit only; dark is the only theme
     app = text(get(site.base + "/static/app.js"))
     assert "playIntro" in app and "Escape" in app and "replay-intro" in app and "keydown" in app and "pointerdown" in app
     css = text(get(site.base + "/static/app.css"))
@@ -152,8 +152,9 @@ def test_opening_scene_markup_and_accessibility(site):
 
 def test_replay_and_preference_controls_exist_on_settings(site):
     page = text(get(site.base + "/settings"))
-    for needle in ('id="replay-intro"', 'data-setting="theme"', 'data-setting="intro"', 'data-setting="motion"', 'data-value="dark"', 'data-value="never"', 'data-value="reduce"'):
+    for needle in ('id="replay-intro"', 'data-setting="intro"', 'data-setting="motion"', 'data-value="never"', 'data-value="reduce"'):
         assert needle in page, needle
+    assert 'data-setting="theme"' not in page  # dark is the only theme: no light/dark switch
 
 
 def test_study_doctor_all_states_are_reusable(site):
@@ -261,7 +262,8 @@ def test_accessibility_basics(site):
     home = text(get(site.base + "/"))
     assert '<html lang="en"' in home and 'name="viewport"' in home and 'class="skip" href="#main"' in home
     assert '<main id="main"' in home and '<nav class="nav" id="site-nav" aria-label="Primary">' in home and '<footer class="site-footer">' in home
-    assert 'aria-current="page"' in home and 'aria-label="Switch between light and dark theme"' in home and 'aria-expanded="false"' in home
+    assert 'aria-current="page"' in home and 'aria-expanded="false"' in home
+    assert 'data-theme="dark"' in home and 'theme-btn' not in home and 'name="color-scheme" content="dark"' in home
     for icon_btn in re.findall(r'<(?:button|a)[^>]*class="icon-btn[^>]*>', home):
         assert "aria-label=" in icon_btn, icon_btn
     for page in PUBLIC:

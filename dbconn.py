@@ -440,9 +440,17 @@ def dump_to_sqlite(conn, dest_path) -> dict:
             for t in tables:
                 dest.execute(t["sql"])
             counts = {}
+            try:
+                with_media = conn.execute("SELECT value FROM bot_settings WHERE key='backup_include_media'").fetchone()
+                with_media = bool(with_media and with_media[0] == "1")
+            except Exception:  # noqa: BLE001 - an old schema without the setting: keep the previous behaviour
+                with_media = True
             for t in tables:
                 rows = conn.execute(f"SELECT * FROM {_quote(t['name'])}").fetchall()
                 if rows:
+                    if t["name"] == "media" and not with_media:  # keep every row (ids/tokens/hashes stay valid), drop only the picture bytes
+                        di = list(rows[0].keys()).index("data")
+                        rows = [tuple("" if i == di else v for i, v in enumerate(r)) for r in rows]
                     dest.executemany(f"INSERT INTO {_quote(t['name'])} VALUES ({','.join('?' * len(rows[0]))})", [tuple(r) for r in rows])
                 counts[t["name"]] = len(rows)
             if has_seq:
@@ -511,13 +519,16 @@ def _open_source(path, workdir):
     return src
 
 
-def restore_from_sqlite(conn, backup_path, *, force=False, snapshot_dir=None, latest_version=1) -> dict:
+def restore_from_sqlite(conn, backup_path, *, force=False, snapshot_dir=None, latest_version=None) -> dict:
     """
     Load a SQLite backup (.db or .db.gz) into the target database, all-or-nothing (one transaction).
     * refuses a target that already holds participants/reports/targets/penalties unless force=True
     * with force, a snapshot of the current target is written to snapshot_dir FIRST
     * refuses damaged or unknown-version backups before touching anything
     """
+    if latest_version is None:  # newest schema this code knows (lazy import: database imports this module)
+        import database
+        latest_version = max(v for v, _ in database.MIGRATIONS)
     with tempfile.TemporaryDirectory() as work:
         src = _open_source(backup_path, work)
         try:
@@ -558,12 +569,26 @@ def restore_from_sqlite(conn, backup_path, *, force=False, snapshot_dir=None, la
                     for t in tables:
                         if t["name"] not in existing:
                             conn.execute(t["sql"])
+                    # Tables added by newer schema versions hold data derived from the participants being replaced; clear them
+                    # (children first). Settings-like tables (milestone_defs, rank_defs) are configuration and stay.
+                    derived = ([("milestone_awards", 3), ("badges", 3), ("session_results", 3), ("session_finalized", 3),
+                                ("streak_freeze_ledger", 3), ("target_schedule", 2),
+                               ("target_list_history", 4), ("target_items", 4), ("target_lists", 4), ("point_adjustments", 4), ("report_date_changes", 4), ("media", 4)])
+                    for t, since in derived:
+                        if version < since and t in existing:
+                            conn.execute(f"DELETE FROM {t}")
+                    kept_media = {}
+                    if "media" in existing:  # pictures the database holds right now
+                        kept_media = {r[0]: r[1] for r in conn.execute("SELECT token, data FROM media WHERE data<>''")}
                     for n in reversed(names):
                         conn.execute(f"DELETE FROM {_quote(n)}")
                     for n in names:
                         rows = data[n]
-                        if rows:
-                            conn.executemany(f"INSERT INTO {_quote(n)} VALUES ({','.join('?' * len(rows[0]))})", [tuple(r) for r in rows])
+                        if rows:  # explicit column names: an older backup (fewer columns) restores into a newer schema
+                            cols = ",".join(_quote(c) for c in rows[0].keys())
+                            conn.executemany(f"INSERT INTO {_quote(n)} ({cols}) VALUES ({','.join('?' * len(rows[0]))})", [tuple(r) for r in rows])
+                    for token, payload in kept_media.items():  # a lean backup carries no picture bytes: put the live ones back
+                        conn.execute("UPDATE media SET data=? WHERE token=? AND data=''", (payload, token))
                     if seq or "sqlite_sequence" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}:
                         conn.execute("DELETE FROM sqlite_sequence")
                         for name, value in seq:

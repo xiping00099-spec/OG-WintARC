@@ -292,10 +292,10 @@ def test_backup_is_valid_and_restores_into_a_separate_test_database(flaky, tmp_p
     gz = dbconn.gzip_file(snap, tmp_path / "bk" / "t.db.gz")
     for source, name in ((snap, "plain"), (gz, "gzipped")):
         target, _ = new_remote(tmp_path / f"test_target_{name}.db")                  # a separate, empty test database
-        result = dbconn.restore_from_sqlite(target, source, latest_version=1)
+        result = dbconn.restore_from_sqlite(target, source)
         assert result["tables"]["daily_reports"] == 14
         assert snapshot_view(target) == snapshot_view(conn)                          # identical scoring, penalties and streaks
-        assert db.migrate(target, tmp_path / "bk") == 1                              # the restored database starts normally
+        assert db.migrate(target, tmp_path / "bk") == db.MIGRATIONS[-1][0]                              # the restored database starts normally
 
 
 def test_restore_refuses_unsafe_requests_and_is_all_or_nothing(flaky, tmp_path):
@@ -363,7 +363,7 @@ def test_offsite_backup_job_sends_restorable_files_retries_and_retains(flaky, tm
     file = tmp_path / name
     file.write_bytes(payload)                                                        # what the group receives...
     target, _ = new_remote(tmp_path / "from_group.db")
-    dbconn.restore_from_sqlite(target, file, latest_version=1)                       # ...really restores
+    dbconn.restore_from_sqlite(target, file)                       # ...really restores
     assert snapshot_view(target) == snapshot_view(conn)
     assert go(ok, FAKE_NOW + timedelta(hours=1))["status"] == "not-due"
     assert go(ok, FAKE_NOW + timedelta(hours=25))["status"] == "sent"

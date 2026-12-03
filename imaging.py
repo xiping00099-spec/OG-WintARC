@@ -8,18 +8,22 @@ from PIL import Image, ImageDraw, ImageFont
 
 import scoring
 
-BG = (10, 10, 10)
-PANEL = (20, 20, 20)
-PANEL_ALT = (15, 15, 15)
-GRID = (40, 40, 40)
-WHITE = (245, 245, 245)
-MUTED = (140, 140, 140)
-LIME = (140, 235, 55)
-LIME_DIM = (70, 110, 35)
-RED = (235, 50, 50)
-AMBER = (255, 176, 32)
-HEALTH_BLUE = (64, 170, 245)
-OUTLINE = (85, 85, 85)
+# Premium dark palette shared with the website: black + deep violet, restrained gold. Green/red/blue stay semantic (status colours).
+BG = (9, 6, 15)
+PANEL = (17, 12, 28)
+PANEL_ALT = (13, 9, 22)
+GRID = (42, 32, 66)
+WHITE = (244, 240, 251)
+MUTED = (156, 146, 181)
+VIOLET = (167, 139, 250)
+GOLD = (217, 180, 90)
+GREEN = (52, 211, 153)
+GREEN_DIM = (24, 98, 72)
+ICE = (125, 211, 252)
+RED = (240, 97, 109)
+AMBER = (245, 158, 11)
+HEALTH_BLUE = (96, 165, 250)
+OUTLINE = (88, 74, 125)
 
 FONT_DIR = Path(__file__).resolve().parent / "fonts"
 _REGULAR = ["DejaVuSans.ttf", "NotoSans-Regular.ttf", "LiberationSans-Regular.ttf", "Arial.ttf", "arial.ttf",
@@ -73,10 +77,10 @@ def draw_status_square(d: ImageDraw.ImageDraw, box, status, scale=1.0, dim=False
     r = max(2, int(4 * scale))
     w = max(1, int(1.5 * scale))
     if status == scoring.GREEN:
-        d.rounded_rectangle(box, r, fill=LIME)
+        d.rounded_rectangle(box, r, fill=GREEN)
     elif status == scoring.HALF:
-        d.rounded_rectangle(box, r, outline=LIME_DIM, width=w)
-        d.polygon([(x1 - w, y0 + w), (x1 - w, y1 - w), (x0 + w, y1 - w)], fill=LIME)  # diagonal half
+        d.rounded_rectangle(box, r, outline=GREEN_DIM, width=w)
+        d.polygon([(x1 - w, y0 + w), (x1 - w, y1 - w), (x0 + w, y1 - w)], fill=GREEN)  # diagonal half
     elif status == scoring.RED:
         d.rounded_rectangle(box, r, fill=RED)
     elif status == scoring.PENDING:

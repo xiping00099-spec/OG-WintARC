@@ -17,12 +17,15 @@ from telegram import Update
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 import chart
+import achievements
+import adjustments
 import config
 import dashboard
 import database as db
 import export
 import leaderboard
 import participants as ppl
+import targets
 import reports
 import scheduler
 import scoring
@@ -192,7 +195,7 @@ async def h_dashimg(update, context, args):
 def _report_text(conn, session, rep):
     part = ppl.get(conn, rep["participant_id"])
     pts = reports.provisional_points(rep, session)
-    status_if = scoring.day_status("approved", reports.total_minutes(rep), reports.rules_of(session))
+    status_if = scoring.day_status("approved", reports.total_minutes(rep), reports.rules_for_date(conn, session, reports.parse_date(rep["report_date"])))
     names = f" ({esc(rep['exercise_names'])})" if rep["exercise_names"] else ""
     return (f"📝 <b>Report #{rep['id']}</b> — {esc(part['display_name'])} ({ppl.SCHOOL_LABELS[part['school_type']]})\n"
             f"Date: <b>{reports.parse_date(rep['report_date']).strftime('%a %d %b %Y')}</b> · status: <b>{rep['status'].replace('_', ' ')}</b> "
@@ -488,10 +491,16 @@ async def h_cf(update, context, args):
 
 # ----------------------------------------------------------------- settings
 SETTING_INPUTS = {  # button key -> (target, column/key, kind, label)
-    "threshold": ("session", "full_green_minutes", "dur", "Full-green threshold"),
+    "threshold": ("target", "full_green_minutes", "target", "Daily study target"),
     "tolerance": ("session", "tolerance_minutes", "tol", "Tolerance (minutes)"),
     "deadline": ("session", "target_deadline", "time", "Target deadline (HH:MM IST)"),
-    "window": ("session", "report_window_days", "win", "Report window (days)"),
+    "report_deadline": ("bot", "report_deadline_time", "time", "Report deadline (HH:MM IST, on the FOLLOWING day)"),
+    "rem_deadline_time": ("bot", "rem_deadline_time", "time", "Deadline reminder time (HH:MM IST)"),
+    "autored_from": ("bot", "autored_from", "date", "Automatic-RED start date (YYYY-MM-DD)"),
+    "freeze_every": ("bot", "freeze_every", "freeze", "Streak Freeze: one is earned every N eligible days in a row (0 = switch freezes off)"),
+    "freeze_from": ("bot", "freeze_from", "date", "Streak Freezes are earned from this date on (YYYY-MM-DD)"),
+    "comeback_gap": ("bot", "comeback_gap_days", "cb", "Comeback badge: missed days in a row required (1-30)"),
+    "comeback_run": ("bot", "comeback_run_days", "cb", "Comeback badge: eligible days in a row required afterwards (1-30)"),
     "p_wasted": ("session", "penalty_wasted", "pen", "Wasted-day penalty"),
     "p_partial": ("session", "penalty_partial", "pen", "Partial-day penalty"),
     "p_health": ("session", "penalty_health", "pen", "Health-day penalty"),
@@ -518,10 +527,16 @@ def parse_setting(kind, text):
         if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
             raise ValidationError("Use 24-hour HH:MM, for example 09:00.")
         return f"{int(m.group(1)):02d}:{m.group(2)}"
-    if kind == "win":
-        n = parse_count(t, 14, "Window")
+    if kind == "date":
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", t):
+            raise ValidationError("Use the date format YYYY-MM-DD.")
+        return reports.parse_date(t).isoformat()
+    if kind == "freeze":
+        return parse_count(t, 60, "Freeze interval")
+    if kind == "cb":
+        n = parse_count(t, 30, "Days")
         if n < 1:
-            raise ValidationError("Window must be at least 1 day.")
+            raise ValidationError("Use at least 1 day.")
         return n
     if kind == "pen":
         return parse_count(t, 50, "Penalty")
@@ -537,12 +552,17 @@ async def h_set(update, context, args):
     conn, session = _ctx(context)
     if session is None:
         return await _no_session(update)
-    r = reports.rules_of(session)
+    r = reports.rules_for_date(conn, session, config.today())
     text = (f"⚙️ <b>Challenge settings</b>\n{esc(reports.session_title(session))} · {reports.date_range_label(session)}\n\n"
-            f"Full-green threshold: <b>{fmt_minutes(r.full_green_minutes)}</b>\nTolerance: <b>{r.tolerance_minutes} min</b> · rounding: <b>{r.rounding_policy}</b>\n"
+            f"Daily study target today: <b>{fmt_minutes(reports.target_on(conn, session, config.today()))}</b> "
+            f"(changes apply from a chosen date; earlier days keep their target)\nTolerance: <b>{r.tolerance_minutes} min</b> · rounding: <b>{r.rounding_policy}</b>\n"
             f"Penalties: wasted −{r.penalty_wasted} · partial −{r.penalty_partial} ({'ON' if r.apply_partial_penalty else 'OFF'}) · "
             f"health −{r.penalty_health} ({'ON' if r.health_penalty_confirmed else 'OFF — not confirmed policy'})\n"
-            f"Target deadline: <b>{session['target_deadline']} IST</b> · report window: {session['report_window_days']} day(s)\n"
+            f"Target deadline: <b>{session['target_deadline']} IST</b>\n"
+            f"Report deadline: <b>{reports.report_deadline_time(conn).strftime('%H:%M')} IST on the following day</b> · reminder {db.get_setting(conn, 'rem_deadline_time', '09:30')} · "
+            f"automatic RED from {db.get_setting(conn, 'autored_from', 'not set')}\n"
+            f"Streak Freeze: one per <b>{db.get_setting(conn, 'freeze_every', '7')}</b> eligible days (earned from {db.get_setting(conn, 'freeze_from', 'not set')}) · "
+            f"milestones <b>{'ON' if achievements.milestones_enabled(conn) else 'OFF'}</b>\n"
             f"Chart page size: {db.get_setting(conn, 'chart_page_size', 22)}\n\n"
             "<i>Changing rules recalculates points for the whole session, because points are always derived from approved reports.</i>")
     rows = [[("⏱ Threshold", "a:se:threshold"), ("🎯 Tolerance", "a:se:tolerance")],
@@ -550,7 +570,10 @@ async def h_set(update, context, args):
             [("−Wasted", "a:se:p_wasted"), ("−Partial", "a:se:p_partial"), ("−Health", "a:se:p_health")],
             [("Partial penalty: " + ("ON" if r.apply_partial_penalty else "OFF"), "a:tg:partial"),
              ("Health penalty: " + ("ON" if r.health_penalty_confirmed else "OFF"), "a:tg:health")],
-            [("🗓 Report window", "a:se:window"), ("📄 Chart page size", "a:se:chart_page")],
+            [("🗓 Report deadline", "a:se:report_deadline"), ("📄 Chart page size", "a:se:chart_page")],
+            [("🔔 9:30 reminder time", "a:se:rem_deadline_time"), ("🟥 Auto-RED start", "a:se:autored_from")],
+            [("🧊 Freeze every N days", "a:se:freeze_every"), ("🧊 Freezes from", "a:se:freeze_from")],
+            [("↗ Comeback: gap", "a:se:comeback_gap"), ("↗ Comeback: run", "a:se:comeback_run")],
             [("🔔 Reminders", "a:rem"), ("🗃 Sessions", "a:sess")], [("⬅️ Back", "a:menu")]]
     await show(update, text, tg.kb(rows))
 
@@ -558,7 +581,8 @@ async def h_set(update, context, args):
 async def h_se(update, context, args):
     target, col, kind, label = SETTING_INPUTS[args[0]]
     context.user_data["await"] = {"kind": "setting", "key": args[0], "ts": config.now().timestamp()}
-    await show(update, f"✍️ Send the new value for <b>{label}</b>, or /cancel.")
+    hint = "\nExample: <code>4h</code> (from today) or <code>4h 2026-11-25</code>. You will review it before anything changes." if kind == "target" else ""
+    await show(update, f"✍️ Send the new value for <b>{label}</b>, or /cancel.{hint}")
 
 
 async def h_tg(update, context, args):
@@ -768,13 +792,6 @@ async def act_activate_session(conn, context, admin_id, p):
     return "✅ Session activated."
 
 
-async def act_repair_session_copy(conn, context, admin_id, p):
-    count = db.repair_session_from(conn, p["source_id"], p["target_id"], admin_id)
-    return (f"✅ Existing session #{p['target_id']} repaired and activated. "
-            f"{count} active participants enrolled; rules copied. "
-            "Existing reports and historical records were not deleted or copied.")
-
-
 async def act_set_status(conn, context, admin_id, p):
     session = db.get_session(conn, p["session_id"])
     day = reports.parse_date(p["date"])
@@ -797,11 +814,341 @@ async def act_new_session(conn, context, admin_id, p):
     return f"✅ Session #{sid} created and activated. The previous session is untouched."
 
 
-ACTIONS = {"apply_penalty": act_apply_penalty, "reverse_penalty": act_reverse_penalty, "deactivate": act_deactivate,
+async def propose_target(update, context, text):
+    """'4h' or '4h 2026-11-25' -> a review screen (old -> new, effective date, what stays unchanged) -> confirm."""
+    conn, session = _ctx(context)
+    parts = text.split()
+    if not 1 <= len(parts) <= 2:
+        raise ValidationError("Send the target and, optionally, the start date: 4h   or   4h 2026-11-25")
+    minutes = parse_duration(parts[0])
+    if not 60 <= minutes <= 1440:
+        raise ValidationError("The target must be between 1h and 24h.")
+    eff = reports.parse_date(parts[1]) if len(parts) == 2 else config.today()
+    today = config.today()
+    if eff < today:
+        raise ValidationError("A new target can only start today or later; earlier days keep the target they had.")
+    old = reports.target_on(conn, session, eff)
+    if old == minutes:
+        raise ValidationError(f"The target on {eff} is already {fmt_minutes(minutes)}. Nothing to change.")
+    await confirm_prompt(update, context, "set_target", {"session_id": session["id"], "minutes": minutes, "date": eff.isoformat()},
+                         f"Change the daily study target?\n\n<b>{fmt_minutes(old)}</b> → <b>{fmt_minutes(minutes)}</b>\n"
+                         f"Effective from <b>{eff.strftime('%d %b %Y')}</b> onward.\n"
+                         "Days before that date keep their original target and results (nothing is recalculated).")
+
+
+async def act_set_target(conn, context, admin_id, p):
+    session = db.get_session(conn, p["session_id"])
+    before = reports.set_daily_target(conn, session, int(p["minutes"]), reports.parse_date(p["date"]), admin_id)
+    return (f"✅ Daily target is now <b>{fmt_minutes(p['minutes'])}</b> from {p['date']} (was {fmt_minutes(before)}). "
+            "Earlier days are unchanged. Recorded in the audit log.")
+
+
+@guard
+async def settarget_cmd(update, context):
+    try:
+        await propose_target(update, context, " ".join(context.args))
+    except ValidationError as e:
+        await tg.reply(update, f"⚠️ {esc(e)}\nUse: /settarget &lt;hours&gt; [YYYY-MM-DD]   e.g. /settarget 4h 2026-11-25")
+
+
+# ----------------------------------------------------------------- milestones, ranks, finalisation (Phase 2)
+async def act_set_milestones(conn, context, admin_id, p):
+    achievements.set_milestones_enabled(conn, bool(p["on"]), admin_id)
+    return "✅ Milestones are now <b>ON</b>: awards and notifications start within a minute." if p["on"] else "✅ Milestones are now <b>OFF</b>. Awards already given are kept."
+
+
+async def act_set_milestone(conn, context, admin_id, p):
+    new = achievements.set_milestone(conn, p["key"], admin_id, bonus=p.get("bonus"), threshold=p.get("threshold"), active=p.get("active"))
+    return (f"✅ <code>{esc(p['key'])}</code>: threshold {new['threshold']}, bonus +{new['bonus_points']}, "
+            f"{'active' if new['active'] else 'switched off'}. Awards already given keep the points they granted.")
+
+
+async def act_set_rank(conn, context, admin_id, p):
+    achievements.set_rank_points(conn, p["key"], int(p["points"]), admin_id)
+    return f"✅ <b>{esc(p['key'])}</b> now needs {p['points']} session points. Everyone's rank is recomputed from their points automatically."
+
+
+async def act_finalize(conn, context, admin_id, p):
+    session = db.get_session(conn, p["session_id"])
+    totals = achievements.finalize_session(conn, session, force=True, admin_id=admin_id)
+    if totals is None:
+        return "ℹ️ That session was already finalised; nothing changed."
+    return (f"✅ <b>{esc(reports.session_title(session))}</b> finalised: {totals['participants']} participants, {totals['reports']} approved reports, "
+            f"{totals['badges']} badges awarded. See the website → Sessions.")
+
+
+@guard
+async def milestones_cmd(update, context):
+    conn, session = _ctx(context)
+    on = achievements.milestones_enabled(conn)
+    if context.args and context.args[0].lower() in ("on", "off"):
+        want = context.args[0].lower() == "on"
+        if want == on:
+            return await tg.reply(update, f"Milestones are already {'ON' if on else 'OFF'}.")
+        if want:
+            todo = achievements.pending_awards(conn, session, config.today())
+            pts = sum(a["points"] for a in todo if a["scope"] == "session")
+            text = (f"Turn milestones <b>ON</b>?\n\nRight now this would award <b>{len(todo)}</b> milestone(s) to "
+                    f"<b>{len({a['participant_id'] for a in todo})}</b> participant(s), <b>+{pts}</b> bonus points in total, for hours and streaks "
+                    "already reached this session. Participants are notified and the leaderboard changes.")
+        else:
+            text = "Turn milestones <b>OFF</b>? Awards already given stay; no new ones are granted."
+        return await confirm_prompt(update, context, "set_milestones", {"on": want}, text)
+    lines = [f"🏆 <b>Milestones</b> are <b>{'ON' if on else 'OFF'}</b>   (/milestones on|off)\n"]
+    for scope, label in (("session", "Session milestones — bonus points, reset every session"), ("lifetime", "Lifetime milestones — permanent badges")):
+        lines.append(f"<b>{label}</b>")
+        for d in achievements.list_defs(conn, scope):
+            unit = "h" if d["kind"] == "hours" else "-day streak"
+            lines.append(f"<code>{d['key']}</code>  {d['threshold']}{unit}" + (f"  → +{d['bonus_points']}" if scope == "session" else "") + ("" if d["active"] else "  (off)"))
+        lines.append("")
+    lines.append("Change: /setmilestone &lt;key&gt; &lt;bonus&gt; [threshold]  ·  /setmilestone &lt;key&gt; on|off\nRanks: /ranks and /setrank &lt;key&gt; &lt;points&gt;")
+    await tg.reply(update, "\n".join(lines))
+
+
+@guard
+async def setmilestone_cmd(update, context):
+    conn, session = _ctx(context)
+    try:
+        key, rest = context.args[0], context.args[1:]
+        d = conn.execute("SELECT * FROM milestone_defs WHERE key=?", (key,)).fetchone()
+        if d is None:
+            raise ValidationError("Unknown milestone key. See /milestones.")
+        payload = {"key": key}
+        if len(rest) == 1 and rest[0].lower() in ("on", "off"):
+            payload["active"] = rest[0].lower() == "on"
+            summary = f"{'Switch ON' if payload['active'] else 'Switch OFF'} <code>{key}</code>"
+        else:
+            payload["bonus"] = parse_count(rest[0], 1000, "Bonus")
+            if len(rest) > 1:
+                payload["threshold"] = parse_count(rest[1], 100000, "Threshold")
+            summary = (f"Set <code>{key}</code> to bonus <b>+{payload['bonus']}</b>"
+                       + (f", threshold <b>{payload['threshold']}</b>" if "threshold" in payload else "") + f" (now +{d['bonus_points']}, threshold {d['threshold']})")
+        if payload.get("bonus") and d["scope"] == "lifetime":
+            raise ValidationError("Lifetime milestones are permanent badges and carry no points.")
+    except (IndexError, ValidationError) as e:
+        msg = esc(e) if isinstance(e, ValidationError) else "Use: /setmilestone &lt;key&gt; &lt;bonus&gt; [threshold]  or  /setmilestone &lt;key&gt; on|off"
+        return await tg.reply(update, f"⚠️ {msg}")
+    await confirm_prompt(update, context, "set_milestone", payload, summary + "?\nAwards already given keep the points they granted; this affects future awards.")
+
+
+@guard
+async def setrank_cmd(update, context):
+    conn, _ = _ctx(context)
+    try:
+        key, points = context.args[0].lower(), parse_count(context.args[1], 100000, "Points")
+        ranks = {r["key"]: r for r in achievements.list_ranks(conn)}
+        if key not in ranks:
+            raise ValidationError("Unknown rank. Known: " + ", ".join(ranks))
+        achievements.validate_rank_points(conn, key, points)  # refuse nonsense now, not after the confirmation
+    except (IndexError, ValidationError) as e:
+        msg = esc(e) if isinstance(e, ValidationError) else "Use: /setrank &lt;key&gt; &lt;points&gt;   e.g. /setrank elite 150   (see /ranks)"
+        return await tg.reply(update, f"⚠️ {msg}")
+    await confirm_prompt(update, context, "set_rank", {"key": key, "points": points},
+                         f"Rank <b>{esc(ranks[key]['name'])}</b>: {ranks[key]['min_points']} → <b>{points}</b> session points?\nEveryone's rank updates from their points.")
+
+
+@guard
+async def finalize_cmd(update, context):
+    conn, session = _ctx(context)
+    try:
+        target = db.get_session(conn, int(context.args[0])) if context.args else session
+        if target is None:
+            raise ValueError
+    except ValueError:
+        return await tg.reply(update, "Use: /finalize [session id]   (see /sessions)")
+    if achievements.session_is_finalized(conn, target["id"]):
+        return await tg.reply(update, "ℹ️ That session is already finalised.")
+    _, end = reports.session_range(target)
+    warn = "\n⚠️ This session has NOT ended yet." if config.today() <= end else ""
+    await confirm_prompt(update, context, "finalize", {"session_id": target["id"]},
+                         f"Finalise <b>{esc(reports.session_title(target))}</b>?\nThis freezes the final ranks and permanently awards badges. It cannot be undone.{warn}")
+
+
+# ----------------------------------------------------------------- custom points, report date correction (Phase 2.5)
+def resolve_participant(conn, session, token):
+    """A participant by numeric id, or by a UNIQUE name match among this session's members. Raises ValidationError with guidance."""
+    token = (token or "").strip()
+    if token.isdigit():
+        p = ppl.get(conn, int(token))
+        if p is None or not ppl.is_member(conn, session["id"], p["id"]):
+            raise ValidationError(f"No participant with id {token} in this session.")
+        return p
+    matches = [m for m in ppl.list_members(conn, session["id"], only_active=False) if token.lower() in m["display_name"].lower()]
+    if not token or not matches:
+        raise ValidationError("No participant matches that name. Use their id (see /admin → Participants).")
+    if len(matches) > 1:
+        raise ValidationError("Several match: " + ", ".join(f"{m['display_name']} (id {m['id']})" for m in matches[:8]) + ". Use the id.")
+    return matches[0]
+
+
+def _signed(n):
+    return f"+{n}" if n > 0 else str(n)
+
+
+async def act_adjust(conn, context, admin_id, p):
+    session = db.get_session(conn, p["session_id"])
+    a = adjustments.add_adjustment(conn, session, p["pid"], int(p["amount"]), p["reason"], admin_id)
+    part = ppl.get(conn, p["pid"])
+    await notify(context, part, f"{'🎁' if a['amount'] > 0 else '⚖️'} An admin adjusted your points: <b>{_signed(a['amount'])}</b>\nReason: {esc(a['reason'])}")
+    return f"✅ Adjustment #{a['id']} recorded: {esc(part['display_name'])} {_signed(a['amount'])} points. Reverse it with /revokeadjust {a['id']} &lt;reason&gt;."
+
+
+async def act_revoke_adjust(conn, context, admin_id, p):
+    a = adjustments.reverse_adjustment(conn, int(p["id"]), admin_id, p["reason"])
+    part = ppl.get(conn, a["participant_id"])
+    await notify(context, part, f"↩️ An earlier points adjustment ({_signed(a['amount'])}) was reversed by an admin.\nReason: {esc(p['reason'])}")
+    return f"✅ Adjustment #{a['id']} reversed ({_signed(a['amount'])} for {esc(part['display_name'])}). The history keeps both entries."
+
+
+async def act_move_report(conn, context, admin_id, p):
+    info = reports.change_report_date(conn, int(p["report_id"]), reports.parse_date(p["new_date"]), admin_id, p["reason"])
+    part = ppl.get(conn, p["pid"])
+    extra = (" The old date had no report left, so it was marked RED (−" + str(db.get_session(conn, p["session_id"])["penalty_wasted"]) + ") automatically."
+             if info["old_penalised"] else "")
+    await notify(context, part, f"📅 An admin corrected the date of your report: <b>{info['old']:%d %b}</b> → <b>{info['new']:%d %b}</b>.\nReason: {esc(p['reason'])}")
+    return f"✅ Report moved {info['old']:%d %b} → {info['new']:%d %b} for {esc(part['display_name'])}.{extra} Statuses, points and streaks are recalculated; everything is in the audit log."
+
+
+@guard
+async def adjust_cmd(update, context):
+    conn, session = _ctx(context)
+    usage = ("Use: /adjust &lt;participant id or name&gt; &lt;amount&gt; &lt;reason&gt;\nExamples: /adjust 12 +5 helped organise the group  ·  /adjust Aarav -3 disturbed others\n"
+             "Reverse one: /revokeadjust &lt;id&gt; &lt;reason&gt;  ·  History: /adjustments [participant]")
+    try:
+        part = resolve_participant(conn, session, context.args[0])
+        try:
+            amount = int(context.args[1])
+        except ValueError:
+            raise ValidationError("The amount must be a whole number such as +5 or -3.")
+        reason = " ".join(context.args[2:])
+        amount, reason = adjustments.validate(conn, session, part["id"], amount, reason)
+    except IndexError:
+        return await tg.reply(update, usage)
+    except ValidationError as e:
+        return await tg.reply(update, f"⚠️ {esc(e)}\n\n{usage}")
+    now = reports.get_summary(conn, session, part["id"], config.today())
+    after = (now.net_points + amount) if now else None
+    await confirm_prompt(update, context, "adjust", {"pid": part["id"], "amount": amount, "reason": reason, "session_id": session["id"]},
+                         f"Adjust points for <b>{esc(part['display_name'])}</b> (id {part['id']})?\n\nAmount: <b>{_signed(amount)}</b>\nReason: {esc(reason)}\n"
+                         + (f"Net points: {now.net_points} → <b>{after}</b>\n" if now else "")
+                         + "It is stored permanently with your admin id and the time, kept separate from automatic scoring, and counts in the leaderboard.")
+
+
+@guard
+async def adjustments_cmd(update, context):
+    conn, session = _ctx(context)
+    try:
+        part = resolve_participant(conn, session, context.args[0]) if context.args else None
+    except ValidationError as e:
+        return await tg.reply(update, f"⚠️ {esc(e)}")
+    rows = adjustments.list_adjustments(conn, session["id"], part["id"] if part else None, limit=15)
+    if not rows:
+        return await tg.reply(update, "No point adjustments yet" + (f" for {esc(part['display_name'])}." if part else "."))
+    lines = [f"⚖️ <b>Point adjustments</b>" + (f" — {esc(part['display_name'])}" if part else "") + f" (latest {len(rows)})\n"]
+    for r in rows:
+        mark = "" if r["status"] == "active" else f"  <i>(reversed by {r['reversed_by']}: {esc(r['reversal_reason'])})</i>"
+        lines.append(f"#{r['id']} · {esc(r['display_name'])} · <b>{_signed(r['amount'])}</b> · {esc(r['reason'])} · admin {r['admin_id']} · {r['created_at'][:16].replace('T', ' ')}{mark}")
+    await tg.reply(update, "\n".join(lines))
+
+
+@guard
+async def revokeadjust_cmd(update, context):
+    conn, session = _ctx(context)
+    try:
+        aid, reason = int(context.args[0]), clean_text(" ".join(context.args[1:]), 300, "Reason")
+        a = adjustments.get(conn, aid)
+        if a is None:
+            raise ValidationError("Adjustment not found. See /adjustments.")
+        if a["status"] != "active":
+            raise ValidationError("That adjustment was already reversed.")
+        if len(reason) < adjustments.MIN_REASON:
+            raise ValidationError("A reason is required.")
+    except ValidationError as e:  # (a ValueError subclass: must be caught before the generic ValueError below)
+        return await tg.reply(update, f"⚠️ {esc(e)}")
+    except (IndexError, ValueError):
+        return await tg.reply(update, "Use: /revokeadjust &lt;adjustment id&gt; &lt;reason&gt;   (ids: /adjustments)")
+    part = ppl.get(conn, a["participant_id"])
+    await confirm_prompt(update, context, "revoke_adjust", {"id": aid, "reason": reason},
+                         f"Reverse adjustment #{aid}?\n{esc(part['display_name'])}: <b>{_signed(a['amount'])}</b> (“{esc(a['reason'])}”)\nYour reason: {esc(reason)}\n"
+                         "The record stays in the history, marked reversed; the points stop counting.")
+
+
+@guard
+async def movereport_cmd(update, context):
+    conn, session = _ctx(context)
+    usage = ("Use: /movereport &lt;participant id or name&gt; &lt;current date&gt; &lt;new date&gt; &lt;reason&gt;\n"
+             "Dates are YYYY-MM-DD, e.g. /movereport 12 2026-11-21 2026-11-20 typed the wrong day")
+    try:
+        part = resolve_participant(conn, session, context.args[0])
+        old, new = reports.parse_date(context.args[1]), reports.parse_date(context.args[2])
+        reason = clean_text(" ".join(context.args[3:]), 300, "Reason")
+        if not reason:
+            raise ValidationError("A reason is required.")
+        rep = reports.get_report(conn, part["id"], session["id"], old)
+        if rep is None:
+            raise ValidationError(f"{part['display_name']} has no report for {old}.")
+        info = reports.check_date_change(conn, rep, session, new, config.now())
+    except IndexError:
+        return await tg.reply(update, usage)
+    except ValidationError as e:
+        return await tg.reply(update, f"⚠️ {esc(e)}\n\n{usage}")
+    amount = session["penalty_wasted"]
+    notes = [f"• Original submission time stays: {info['submitted_at'].astimezone(config.TZ):%d %b %H:%M} IST (status: {info['status']})",
+             (f"• {old:%d %b} will have no report: it is marked <b>RED −{amount}</b> automatically (its deadline has passed)." if info["old_will_be_penalised"]
+              else f"• {old:%d %b} will have no report; no automatic penalty applies to it (before the start date, deadline still open, or already decided)."),
+             (f"• {new:%d %b} currently has an automatic RED −{amount}; it is reversed because a report now exists." if info["new_auto_red_reversed"]
+              else (f"• {new:%d %b} has another penalty that is left unchanged." if info["new_other_penalty"] else f"• {new:%d %b} has no penalty to change.")),
+             "• Statuses, points, streaks and partial-day penalties are recalculated for both dates."]
+    await confirm_prompt(update, context, "move_report", {"report_id": rep["id"], "new_date": new.isoformat(), "reason": reason, "pid": part["id"], "session_id": session["id"]},
+                         f"Move the report of <b>{esc(part['display_name'])}</b>?\n\nOld date: <b>{old:%a %d %b %Y}</b>\nNew date: <b>{new:%a %d %b %Y}</b>\nReason: {esc(reason)}\n\n" + "\n".join(notes))
+
+
+async def act_hide_target(conn, context, admin_id, p):
+    targets.set_hidden(conn, int(p["list_id"]), bool(p["hide"]), admin_id, p.get("reason", ""))
+    part = ppl.get(conn, p["pid"])
+    if p["hide"]:
+        await notify(context, part, f"An admin hid your targets for {p['date']} (reason: {esc(p.get('reason', ''))}). Please keep your targets about your own study.")
+    return f"✅ {esc(part['display_name'])}'s targets for {p['date']} are now {'hidden from the website and the bot' if p['hide'] else 'visible again'}. Nothing was deleted."
+
+
+async def _target_moderation(update, context, hide):
+    conn, session = _ctx(context)
+    name = "hidetarget" if hide else "unhidetarget"
+    try:
+        part = resolve_participant(conn, session, context.args[0])
+        day = reports.parse_date(context.args[1])
+        reason = clean_text(" ".join(context.args[2:]), 200, "Reason")
+        if hide and not reason:
+            raise ValidationError("A reason is required.")
+    except IndexError:
+        return await tg.reply(update, f"Use: /{name} &lt;participant id or name&gt; &lt;YYYY-MM-DD&gt;" + (" &lt;reason&gt;" if hide else ""))
+    except ValidationError as e:
+        return await tg.reply(update, f"⚠️ {esc(e)}")
+    v = targets.get_view(conn, part["id"], session["id"], day, include_hidden=True)
+    if v is None or v["hidden"] == hide:
+        return await tg.reply(update, f"⚠️ {esc(part['display_name'])} has no {'visible' if hide else 'hidden'} targets for {day}.")
+    preview = "\n".join(f"• {esc(i['text'])}" for i in v["items"][:8]) + ("\n🖼 + a target image" if v["media"] is not None else "")
+    await confirm_prompt(update, context, "hide_target", {"list_id": v["list"]["id"], "hide": hide, "reason": reason, "pid": part["id"], "date": day.isoformat()},
+                         f"{'Hide' if hide else 'Show again'} the targets of <b>{esc(part['display_name'])}</b> for {day:%d %b}?\n\n{preview}\n"
+                         + (f"\nReason: {esc(reason)}\nIt disappears from the website and the bot; the content is kept for the record." if hide else ""))
+
+
+@guard
+async def hidetarget_cmd(update, context):
+    await _target_moderation(update, context, True)
+
+
+@guard
+async def unhidetarget_cmd(update, context):
+    await _target_moderation(update, context, False)
+
+
+ACTIONS = {"hide_target": act_hide_target, "adjust": act_adjust, "revoke_adjust": act_revoke_adjust, "move_report": act_move_report,
+           "set_milestones": act_set_milestones, "set_milestone": act_set_milestone, "set_rank": act_set_rank, "finalize": act_finalize,
+           "set_target": act_set_target, "apply_penalty": act_apply_penalty, "reverse_penalty": act_reverse_penalty, "deactivate": act_deactivate,
            "reactivate": act_reactivate, "session_remove": act_session_remove, "session_enroll": act_session_enroll,
            "set_type": act_set_type, "edit_report": act_edit_report, "set_setting": act_set_setting,
            "archive_session": act_archive_session, "activate_session": act_activate_session,
-           "repair_session_copy": act_repair_session_copy,
            "set_status": act_set_status, "new_session": act_new_session}
 
 
@@ -869,6 +1216,8 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await confirm_prompt(update, context, "edit_report", {"report_id": rep["id"], "changes": {col: value}},
                                  f"Change <b>{label}</b> on report #{rep['id']} from <b>{esc(rep[col])}</b> to <b>{esc(value)}</b>?\n"
                                  "Points will be recalculated, not added twice.")
+        elif kind == "setting" and SETTING_INPUTS[aw["key"]][0] == "target":
+            await propose_target(update, context, text)
         elif kind == "setting":
             target, col, ftype, label = SETTING_INPUTS[aw["key"]]
             value = parse_setting(ftype, text)
@@ -1022,26 +1371,6 @@ async def newsession_cmd(update, context):
 
 
 @guard
-async def copysession_cmd(update, context):
-    conn, _ = _ctx(context)
-    try:
-        source_id, target_id = int(context.args[0]), int(context.args[1])
-        if source_id == target_id:
-            raise ValueError
-        source, target = db.get_session(conn, source_id), db.get_session(conn, target_id)
-        if source is None or target is None:
-            raise ValueError
-    except (IndexError, ValueError):
-        return await tg.reply(update, "Use: /copysession <source_session_id> <target_session_id>\nExample: /copysession 1 2")
-    await confirm_prompt(
-        update, context, "repair_session_copy", {"source_id": source_id, "target_id": target_id},
-        f"Copy rules and active participants from <b>Session #{source_id}</b> "
-        f"to existing <b>Session #{target_id}</b> and activate the target?\n"
-        "The target dates are preserved. No reports, points history, or old session records are deleted.",
-    )
-
-
-@guard
 async def sessions_cmd(update, context):
     await h_sess(update, context, [])
 
@@ -1098,8 +1427,10 @@ def build_handlers():
     """Returns (group0_handlers, group1_handlers). Group 1 only reads typed answers to admin prompts."""
     cmds = {"admin": guard(admin_cmd), "addp": addp_cmd, "import": import_cmd, "editp": editp_cmd, "link": link_cmd,
             "logreport": logreport_cmd, "penalty": penalty_cmd, "status": status_cmd, "newsession": newsession_cmd,
-            "sessions": sessions_cmd, "copysession": copysession_cmd, "activate": activate_cmd,
-            "backup": backup_cmd, "audit": audit_cmd, "export": export_cmd}
+            "sessions": sessions_cmd, "activate": activate_cmd, "backup": backup_cmd, "audit": audit_cmd, "export": export_cmd, "settarget": settarget_cmd,
+            "milestones": milestones_cmd, "setmilestone": setmilestone_cmd, "setrank": setrank_cmd, "finalize": finalize_cmd,
+            "hidetarget": hidetarget_cmd, "unhidetarget": unhidetarget_cmd,
+            "adjust": adjust_cmd, "adjustments": adjustments_cmd, "revokeadjust": revokeadjust_cmd, "movereport": movereport_cmd}
     g0 = [CommandHandler(n, f) for n, f in cmds.items()]
     g0 += [CommandHandler("chart", chart_cmd), CommandHandler("dashboard", dashboard_cmd), CommandHandler("myid", myid_cmd),
            CommandHandler("chatid", chatid_cmd),

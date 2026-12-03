@@ -56,6 +56,11 @@ DEFAULT_BOT_SETTINGS = {
     "rem_admin_enabled": "1",
     "rem_admin_time": "20:00",
     "chart_page_size": "22",
+    # Phase-1 upgrade: a day's report is due at this time on the FOLLOWING day (IST)
+    "report_deadline_time": "10:00",
+    "rem_deadline_enabled": "1",
+    "rem_deadline_time": "09:30",
+    "milestones_enabled": "1",   # (upgraded databases are switched to "0" by migration v3 until an admin turns it on)
 }
 
 

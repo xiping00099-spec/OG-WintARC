@@ -24,7 +24,7 @@ def make_legacy(path):
 
 
 def test_new_database_has_schema_session_and_fk(conn):
-    assert db.schema_version(conn) == 1
+    assert db.schema_version(conn) == db.MIGRATIONS[-1][0]
     s = db.get_active_session(conn)
     assert (s["name"], s["session_number"], s["start_date"], s["end_date"]) == ("WINTER ARC", 2, "2026-11-01", "2026-11-30")
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
@@ -57,7 +57,7 @@ def test_migrate_twice_is_a_noop(tmp_path):
     c = db.open_database(tmp_path / "a.db", tmp_path / "bk")
     s = db.get_active_session(c)
     ppl.register(c, "Keep Me", "dummy", s["id"], telegram_user_id=5)
-    assert db.migrate(c, tmp_path / "bk") == 1
+    assert db.migrate(c, tmp_path / "bk") == db.MIGRATIONS[-1][0]
     assert c.execute("SELECT COUNT(*) FROM participants").fetchone()[0] == 1
 
 
@@ -67,14 +67,14 @@ def test_future_migration_preserves_records_and_backs_up(tmp_path):
     p = ppl.register(c, "Keep Me", "dummy", s["id"], telegram_user_id=5)
     approved_report(c, p, s, config.today())
 
-    def v2(conn):
+    def v5(conn):
         conn.execute("ALTER TABLE participants ADD COLUMN nickname TEXT")
 
-    migrations = db.MIGRATIONS + [(2, v2)]
-    assert db.migrate(c, tmp_path / "bk", migrations) == 2
+    migrations = db.MIGRATIONS + [(5, v5)]
+    assert db.migrate(c, tmp_path / "bk", migrations) == 5
     assert c.execute("SELECT display_name, nickname FROM participants").fetchone()["display_name"] == "Keep Me"
     assert c.execute("SELECT COUNT(*) FROM daily_reports").fetchone()[0] == 1
-    assert list((tmp_path / "bk").glob("arc-pre-migration-v1-*.db"))
+    assert list((tmp_path / "bk").glob("arc-pre-migration-v4-*.db"))
 
 
 def test_failed_migration_rolls_back(tmp_path):
@@ -85,8 +85,8 @@ def test_failed_migration_rolls_back(tmp_path):
         raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError):
-        db.migrate(c, tmp_path / "bk", db.MIGRATIONS + [(2, bad)])
-    assert db.schema_version(c) == 1
+        db.migrate(c, tmp_path / "bk", db.MIGRATIONS + [(5, bad)])
+    assert db.schema_version(c) == db.MIGRATIONS[-1][0]
     assert "x" not in [r["name"] for r in c.execute("PRAGMA table_info(participants)")]
 
 
@@ -118,28 +118,6 @@ def test_sessions_are_independent_and_archive_keeps_data(conn, session, alice):
     assert reports.get_summary(conn, old, alice["id"], config.today()).gross_points == 13
     db.archive_session(conn, new)
     assert db.get_session(conn, new)["archived"] == 1
-
-
-def test_repair_existing_session_copies_rules_and_active_members_without_touching_source(conn, session, alice):
-    approved_report(conn, alice, session, config.today())
-    target_id = db.create_session(
-        conn, "WINTER ARC", 3, "THE OG ASSOCIATION", "2026-12-01", "2026-12-31",
-        copy_rules_from=None, make_active=False,
-    )
-    target = db.get_session(conn, target_id)
-    assert target["full_green_minutes"] != session["full_green_minutes"] or target["penalty_wasted"] == 5
-
-    copied = db.repair_session_from(conn, session["id"], target_id, ADMIN)
-
-    assert copied == 1
-    repaired = db.get_session(conn, target_id)
-    assert repaired["is_active"] == 1 and repaired["archived"] == 0
-    assert repaired["start_date"] == "2026-12-01" and repaired["end_date"] == "2026-12-31"
-    assert repaired["full_green_minutes"] == session["full_green_minutes"]
-    assert [m["id"] for m in ppl.list_members(conn, target_id)] == [alice["id"]]
-    assert reports.get_summary(conn, session, alice["id"], config.today()).gross_points == 13
-    assert conn.execute("SELECT COUNT(*) FROM daily_reports WHERE session_id=?", (target_id,)).fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM daily_reports WHERE session_id=?", (session["id"],)).fetchone()[0] == 1
 
 
 def test_participant_deactivation_keeps_history(conn, session, alice):

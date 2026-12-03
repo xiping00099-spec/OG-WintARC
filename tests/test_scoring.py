@@ -70,7 +70,9 @@ def seq(*sts):
 
 
 def test_current_and_longest_streak():
-    s = seq(G, G, H, G, G, G)
+    s = seq(G, G, H, G, G, G)  # Half Green now keeps the streak alive
+    assert compute_streaks(s, D(2026, 11, 1), D(2026, 11, 30), D(2026, 11, 6)) == (6, 6)
+    s = seq(G, G, scoring.RED, G, G, G)  # RED still breaks it
     assert compute_streaks(s, D(2026, 11, 1), D(2026, 11, 30), D(2026, 11, 6)) == (3, 3)
 
 

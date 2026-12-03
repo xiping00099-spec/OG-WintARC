@@ -52,7 +52,9 @@ def test_leaderboard_chart_dashboard_export_agree(conn, session, populated):
     rows = {r[1].value: r for r in ws.iter_rows(min_row=2) if r[0].value}
     for rank_no, s in ranked:
         r = rows[s.name]
-        assert (r[0].value, r[4].value, r[5].value, r[6].value) == (rank_no, s.gross_points, s.penalty_total, s.net_points)
+        assert (r[0].value, r[4].value, r[5].value, r[6].value, r[7].value, r[8].value) == (
+            rank_no, s.gross_points, s.penalty_total, s.bonus_points, s.adjustment_total, s.net_points)
+        assert r[8].value == r[4].value + r[6].value + r[7].value - r[5].value  # the sheet's own columns add up
     daily = wb["Daily Points"]
     assert sum(r[7].value for r in daily.iter_rows(min_row=2)) == sum(s.gross_points for s in sm)
     pen = wb["Penalty Ledger"]
@@ -178,9 +180,14 @@ def test_application_builds_and_registers_all_handlers(conn, tmp_path, monkeypat
     cfg = config.load_config()
     app = bot.build_application(cfg, conn)
     cmds = {c for h in app.handlers[0] if hasattr(h, "commands") for c in h.commands}
-    conv = next(h for h in app.handlers[0] if type(h).__name__ == "ConversationHandler")
-    cmds |= {c for e in conv.entry_points if hasattr(e, "commands") for c in e.commands}
+    convs = [h for h in app.handlers[0] if type(h).__name__ == "ConversationHandler"]
+    assert {c.name for c in convs} == {"forms", "target_checklist"}  # reports and the personal target checklist
+    for conv in convs:
+        cmds |= {c for e in conv.entry_points if hasattr(e, "commands") for c in e.commands}
     assert {"start", "report", "target", "admin", "leaderboard", "chart", "dashboard", "export", "penalty", "backup"} <= cmds
+    # every command added in Phase 2 / 2.5 is really wired in
+    assert {"mytargets", "targethistory", "achievements", "ranks", "settarget", "milestones", "setmilestone", "setrank", "finalize",
+            "adjust", "adjustments", "revokeadjust", "movereport"} <= cmds
     assert len(app.handlers[1]) == 1 and app.job_queue is not None
 
 

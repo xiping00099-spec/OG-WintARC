@@ -1,11 +1,13 @@
 """participant.py - everything a normal participant sees: menu, registration, targets, reports, profile."""
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 from telegram import Update
 from telegram.ext import (CallbackQueryHandler, CommandHandler, ContextTypes, ConversationHandler, MessageHandler,
                           filters)
 
+import achievements
+import checklist_flow
 import config
 import database as db
 import dbconn
@@ -23,10 +25,10 @@ MENU_TEXT = "🏠 <b>Main menu</b>\nWhat would you like to do?"
 
 def menu_keyboard():
     return tg.kb([
-        [("🎯 Submit daily targets", "u:target"), ("📝 Submit daily report", "u:report")],
-        [("👤 My profile", "u:profile"), ("🧮 My daily points", "u:points")],
-        [("📅 My history", "u:history"), ("🏆 Leaderboard", "lb:net:0")],
-        [("📜 Challenge rules", "u:rules")],
+        [("🎯 Set daily targets", "u:target"), ("📋 My targets", "u:mytargets")],
+        [("📝 Submit daily report", "u:report"), ("👤 My profile", "u:profile")],
+        [("🧮 My daily points", "u:points"), ("📅 My history", "u:history")],
+        [("🏆 Leaderboard", "lb:net:0"), ("📜 Challenge rules", "u:rules")],
     ])
 
 
@@ -113,6 +115,73 @@ async def rename_cmd(update, context):
     await tg.reply(update, f"✅ Your display name is now <b>{esc(name)}</b>.")
 
 
+# ----------------------------------------------------------------- achievements
+def _achievements_text(conn, session, me, s):
+    ranks = achievements.list_ranks(conn)
+    prog = achievements.rank_progress(ranks, s.net_points)
+    cur, nxt = prog["current"], prog["next"]
+    every = db.get_setting(conn, "freeze_every", "7")
+    lines = [f"🏅 <b>{esc(me['display_name'])}</b> · {esc(reports.session_title(session))}", "",
+             f"Rank: <b>{esc(cur['name'])}</b> ({prog['index']}/{prog['total']}) · <b>{s.net_points}</b> session points",
+             (f"Next: <b>{esc(nxt['name'])}</b> at {nxt['min_points']} points — {prog['needed']} to go" if nxt else "You hold the highest rank. 👑"), "",
+             f"🔥 Streak: current <b>{s.current_streak}</b> · longest <b>{s.longest_streak}</b> (green and half green days both count)",
+             f"🧊 Streak Freezes: <b>{s.freeze_stock}</b> available · {len(s.freezes_earned)} earned · {len(s.freezes_used)} used"
+             + (f"\n   protected: {', '.join(d.strftime('%d %b') for d in s.freezes_used)}" if s.freezes_used else "")
+             + (f"\n   You earn one every {every} eligible days in a row. A freeze saves your streak for one missed day; it never removes the day's penalty." if every != "0" else "")]
+    awards = achievements.awards_for(conn, me["id"], session["id"])
+    mine = [a for a in awards if a["scope"] == "session"]
+    if mine:
+        lines += ["", "<b>Session milestones</b>"] + [f"• {esc(a['title'])} (+{a['points']}) — {date.fromisoformat(a['unlocked_on']).strftime('%d %b')}" for a in mine]
+    life = [a for a in awards if a["scope"] == "lifetime"]
+    if life:
+        lines += ["", "<b>Lifetime milestones</b>"] + [f"• {esc(a['title'])} — {date.fromisoformat(a['unlocked_on']).strftime('%d %b %Y')}" for a in life]
+    if not achievements.milestones_enabled(conn):
+        lines += ["", "<i>Milestones are not switched on yet.</i>"]
+    else:
+        have = {a["milestone_key"] for a in awards}
+        nxt_h = next((d for d in achievements.list_defs(conn, "session", True) if d["kind"] == "hours" and d["key"] not in have), None)
+        nxt_s = next((d for d in achievements.list_defs(conn, "session", True) if d["kind"] == "streak" and d["key"] not in have), None)
+        up = []
+        if nxt_h:
+            up.append(f"{nxt_h['threshold']} study hours (+{nxt_h['bonus_points']}) — {max(0, nxt_h['threshold'] * 60 - s.verified_minutes) // 60}h {max(0, nxt_h['threshold'] * 60 - s.verified_minutes) % 60:02d}m to go")
+        if nxt_s:
+            up.append(f"{nxt_s['threshold']}-day streak (+{nxt_s['bonus_points']}) — {max(0, nxt_s['threshold'] - s.current_streak)} more day(s)")
+        if up:
+            lines += ["", "<b>Next milestones</b>"] + [f"• {u}" for u in up]
+    badges = achievements.badges_by_participant(conn, {me["id"]}).get(me["id"], [])
+    if badges:
+        lines += ["", "<b>Badges</b> (permanent)"] + [f"• {esc(b['title'])}" for b in badges]
+    mins, best = achievements.lifetime_overview(conn, session, s)
+    lines += ["", f"♾ Lifetime: {mins // 60}h {mins % 60:02d}m verified study · best streak {best} days"]
+    return "\n".join(lines)
+
+
+async def achievements_cmd(update, context):
+    await _answer(update)
+    conn, session, me = _context(update, context)
+    if not me or session is None:
+        return await tg.reply(update, _need_registration_text())
+    s = reports.get_summary(conn, session, me["id"], config.today())
+    if s is None:
+        return await tg.reply(update, "You are not enrolled in the current session. Use /register.")
+    await tg.reply(update, _achievements_text(conn, session, me, s), tg.kb([[("🏆 Rank ladder", "u:ranks"), ("🏠 Menu", "u:menu")]]))
+
+
+async def ranks_cmd(update, context):
+    await _answer(update)
+    conn, session, me = _context(update, context)
+    ranks = achievements.list_ranks(conn)
+    mine = None
+    if me and session is not None:
+        s = reports.get_summary(conn, session, me["id"], config.today())
+        mine = achievements.rank_for(ranks, s.net_points)["key"] if s else None
+    lines = ["🏆 <b>Rank ladder</b> — based on your points in the CURRENT session\n"]
+    for r in ranks:
+        lines.append(f"{'▶ ' if r['key'] == mine else '• '}<b>{esc(r['name'])}</b> — {r['min_points']}+ points\n   {esc(r['description'])}")
+    lines.append("\nRanks restart every session. Badges and lifetime milestones are permanent.")
+    await tg.reply(update, "\n".join(lines), tg.kb([[("🏅 My achievements", "u:ach"), ("🏠 Menu", "u:menu")]]))
+
+
 # ----------------------------------------------------------------- read-only views
 def _status_emoji(st):
     return {"GREEN": "🟩", "HALF": "🟨", "RED": "🟥", "PENDING": "🟧", "HEALTH": "🟦", "EMPTY": "⬜"}[st]
@@ -130,9 +199,10 @@ async def profile(update, context):
         return await tg.reply(update, "You are not enrolled in the current session. Use /register.")
     text = (f"👤 <b>{esc(me['display_name'])}</b> ({ppl.SCHOOL_LABELS[me['school_type']]})\n"
             f"{esc(reports.session_title(session))} · {reports.date_range_label(session)}\n\n"
-            f"Net points: <b>{s.net_points}</b>  (gross {s.gross_points} − penalties {s.penalty_total})\n"
+            f"Rank: <b>{achievements.rank_for(achievements.list_ranks(conn), s.net_points)['name']}</b> · "
+            f"Net points: <b>{s.net_points}</b>  (gross {s.gross_points} + milestones {s.bonus_points}{f" + admin adjustments {s.adjustment_total:+d}" if s.adjustment_total else ""} − penalties {s.penalty_total})\n"
             f"Verified study: <b>{fmt_minutes(s.verified_minutes)}</b> · avg {fmt_hours(s.avg_minutes)}/day\n"
-            f"Streak: current <b>{s.current_streak}</b> · longest <b>{s.longest_streak}</b>\n"
+            f"Streak: current <b>{s.current_streak}</b> · longest <b>{s.longest_streak}</b> · 🧊 freezes <b>{s.freeze_stock}</b>\n"
             f"Days: 🟩 {s.success_days} full · 🟨 {s.partial_days} partial · 🟥 {s.unsuccessful_days} failed · "
             f"🟦 {s.health_days} health\n"
             f"Reports: ✅ {s.approved_reports} approved · ⏳ {s.pending_reports} pending · "
@@ -140,7 +210,7 @@ async def profile(update, context):
             f"Questions: Physics {s.physics_total} · Chemistry {s.chemistry_total} · Biology {s.biology_total}\n"
             f"Exercise: {s.exercise_total} sessions on {s.exercise_days} days")
     await tg.reply(update, text, tg.kb([[("🧮 Daily points", "u:points"), ("📅 History", "u:history")],
-                                        [("🏠 Menu", "u:menu")]]))
+                                        [("🏅 Achievements", "u:ach"), ("🏠 Menu", "u:menu")]]))
 
 
 async def points(update, context):
@@ -163,7 +233,9 @@ async def points(update, context):
                        + (f"  −{r.penalty} penalty" if r.penalty else ""))
         else:
             out.append(f"<b>{d.strftime('%d %b')}</b>  penalty −{r.penalty}")
-    out.append(f"\nTotal: gross {s.gross_points} − penalties {s.penalty_total} = <b>{s.net_points}</b> net")
+    out.append(f"\nTotal: gross {s.gross_points} + milestone bonus {s.bonus_points}"
+               + (f" {s.adjustment_total:+d} admin adjustments" if s.adjustment_total else "")
+               + f" − penalties {s.penalty_total} = <b>{s.net_points}</b> net")
     await tg.reply(update, "\n".join(out), tg.kb([[("🏠 Menu", "u:menu")]]))
 
 
@@ -177,11 +249,11 @@ async def history(update, context):
         return await tg.reply(update, "You are not enrolled in the current session.")
     start, end = reports.session_range(session)
     last = min(end, config.today())
-    cells = [_status_emoji(s.days[d].status) for d in scoring.daterange(start, last)]
+    cells = ["🧊" if s.days[d].frozen else _status_emoji(s.days[d].status) for d in scoring.daterange(start, last)]
     rows = ["".join(cells[i:i + 10]) for i in range(0, len(cells), 10)]
     text = ("📅 <b>Your history</b>\n" + "\n".join(f"Day {i * 10 + 1}-{min((i + 1) * 10, len(cells))}: {r}"
                                                   for i, r in enumerate(rows)) +
-            "\n\n🟩 full  🟨 partial  🟥 failed  🟧 pending  🟦 health  ⬜ no record")
+            "\n\n🟩 full  🟨 partial  🟥 failed  🟧 pending  🟦 health  ⬜ no record  🧊 streak frozen (the day itself still counts as missed)")
     await tg.reply(update, text, tg.kb([[("🏠 Menu", "u:menu")]]))
 
 
@@ -190,7 +262,7 @@ async def rules(update, context):
     conn, session, _ = _context(update, context)
     if session is None:
         return await tg.reply(update, "No active session.")
-    r = reports.rules_of(session)
+    r = reports.rules_for_date(conn, session, config.today())
     policy = ("Hours count in full; a leftover within "
               f"{r.tolerance_minutes} min of the next hour counts as that hour."
               if r.rounding_policy == scoring.ROUND_TOLERANCE else "Only complete hours count (no tolerance).")
@@ -198,12 +270,19 @@ async def rules(update, context):
             f"<b>Points per day</b>\n• {r.points_per_hour} point per study hour. {policy}\n"
             f"• Exercise: 1 point per session, max {r.max_exercise_points}/day\n"
             f"• {r.subject_point_value} point each for ≥{r.subject_min_questions} Physics / Chemistry / Biology questions\n\n"
-            f"<b>Full green</b>: {r.full_green_minutes // 60}h"
+            f"<b>Full green</b> (today's target): {r.full_green_minutes // 60}h"
             f"{' (with ' + str(r.tolerance_minutes) + ' min tolerance)' if r.tolerance_minutes and r.rounding_policy == scoring.ROUND_TOLERANCE else ''}\n\n"
             f"<b>Penalties</b>\n• Wasted day: −{r.penalty_wasted}\n"
             f"• Partial day (below threshold): " + (f"−{r.penalty_partial}" if r.apply_partial_penalty else "off") + "\n"
             f"• Health day: " + (f"−{r.penalty_health}" if r.health_penalty_confirmed else "recorded separately, no deduction") +
-            f"\n\n<b>Targets</b> are due by {session['target_deadline']} IST on the day they apply to.\n"
+            f"\n• Missing report: the day is marked RED automatically (−{r.penalty_wasted}). A rejected report is also RED (−{r.penalty_wasted}), never doubled.\n"
+            f"\n<b>Reports</b> for a day are accepted until <b>{reports.report_deadline_time(conn).strftime('%H:%M')} IST on the next day</b>. "
+            "<b>Half green</b> days keep your streak alive; a red or missing day breaks it.\n"
+            f"\n<b>Streak Freeze</b>: every {db.get_setting(conn, 'freeze_every', '7')} eligible days in a row earns one. A freeze automatically saves your streak "
+            "for ONE missed day; it never turns that day green, never removes its penalty, and cannot cover two days in a row. See /achievements.\n"
+            "<b>Milestones</b> give bonus points for total study hours and streaks (they restart every session); lifetime milestones and badges are permanent. "
+            "<b>Ranks</b> (/ranks) follow your points in the current session.\n"
+            f"\n<b>Targets</b> are due by {session['target_deadline']} IST on the day they apply to.\n"
             "<b>Only admin-approved reports</b> count towards points and the leaderboard.")
     await tg.reply(update, text, tg.kb([[("🏠 Menu", "u:menu")]]))
 
@@ -236,16 +315,7 @@ REPORT_STEPS = [
     ("biology_q", "🧬 <b>Biology</b> questions completed? (number)", _count("Biology questions", scoring.MAX_QUESTIONS)),
     ("notes", "📝 Any notes for the admins? (or - to skip)", _text_opt("Notes", 500)),
 ]
-TARGET_STEPS = [
-    ("planned_minutes", "⏱ <b>Planned study time</b> for the day? (e.g. 8h, 7:30 or 0)", _dur_parser("")),
-    ("planned_physics", "⚛️ Planned <b>Physics</b> questions?", _count("Planned Physics questions", scoring.MAX_QUESTIONS)),
-    ("planned_chemistry", "🧪 Planned <b>Chemistry</b> questions?", _count("Planned Chemistry questions", scoring.MAX_QUESTIONS)),
-    ("planned_biology", "🧬 Planned <b>Biology</b> questions?", _count("Planned Biology questions", scoring.MAX_QUESTIONS)),
-    ("planned_exercises", f"💪 Planned <b>exercise sessions</b>? (0-{scoring.MAX_EXERCISE_COUNT})",
-     _count("Planned exercises", scoring.MAX_EXERCISE_COUNT)),
-    ("notes", "📝 Optional notes? (or - to skip)", _text_opt("Notes", 500)),
-]
-FLOWS = {"report": REPORT_STEPS, "target": TARGET_STEPS}
+FLOWS = {"report": REPORT_STEPS}  # daily targets are a personal checklist now: see checklist_flow.py
 CANCEL_KB = lambda: tg.kb([[("❌ Cancel", "flow:cancel")]])  # noqa: E731
 
 
@@ -279,28 +349,23 @@ async def _begin(update, context, kind):
         return ConversationHandler.END
     today = config.today()
     start, end = reports.session_range(session)
-    if kind == "report":
-        days = [today - timedelta(days=i) for i in range(session["report_window_days"])]
-        word = "report"
-    else:
-        days = [today, today + timedelta(days=1)]
-        word = "targets"
+    days = reports.open_report_dates(conn, session, participant_id=me["id"])  # today, yesterday until the deadline, + reports returned for correction
+    word = "report"
     days = [d for d in days if start <= d <= end]
     if not days:
-        await tg.reply(update, "The session isn't running on those dates.")
+        await tg.reply(update, "There is no date open for reports right now (the deadline for yesterday's report has passed).")
         return ConversationHandler.END
     context.user_data["flow"] = {"kind": kind, "data": {"school_type": me["school_type"]}, "i": 0}
     buttons = [(d.strftime("%a %d %b") + (" (today)" if d == today else ""), f"fd:{d.isoformat()}") for d in days]
+    if kind == "report":  # mark dates that are only open because an admin returned the report
+        returned = {r["report_date"] for r in conn.execute("SELECT report_date FROM daily_reports WHERE participant_id=? AND session_id=? AND status='correction_requested'", (me["id"], session["id"]))}
+        buttons = [(label + " ✏️ correction", cb) if cb[3:] in returned else (label, cb) for label, cb in buttons]
     await tg.reply(update, f"Which date is this {word} for?", tg.kb([buttons, [("❌ Cancel", "flow:cancel")]]))
     return PICK_DATE
 
 
 async def begin_report(update, context):
     return await _begin(update, context, "report")
-
-
-async def begin_target(update, context):
-    return await _begin(update, context, "target")
 
 
 async def pick_date(update, context):
@@ -341,10 +406,6 @@ async def on_step(update, context):
 
 def _summary(ud, provisional=True):
     d, day = ud["data"], ud["date"].strftime("%a %d %b %Y")
-    if ud["kind"] == "target":
-        return (f"🎯 <b>Targets for {day}</b>\nStudy {fmt_minutes(d['planned_minutes'])} · Physics {d['planned_physics']} · "
-                f"Chemistry {d['planned_chemistry']} · Biology {d['planned_biology']} · Exercise {d['planned_exercises']}"
-                + (f"\nNotes: {esc(d['notes'])}" if d.get("notes") else "") + "\n\nSubmit?")
     return (f"📝 <b>Report for {day}</b>\nIndependent: {fmt_minutes(d['independent_minutes'])}"
             + (f" · School: {fmt_minutes(d['school_minutes'])}" if d["school_type"] == "school" else "") +
             f"\nExercise: {d['exercise_count']}" + (f" ({esc(d['exercise_names'])})" if d.get("exercise_names") else "") +
@@ -364,17 +425,6 @@ def _saved_report_matches(conn, me, session, ud, data):
     same = all(row[k] == clean[k] for k in ("independent_minutes", "school_minutes", "exercise_count", "exercise_names", "physics_q",
                                             "chemistry_q", "biology_q", "notes"))
     return same and row["status"] in ("pending", "approved")
-
-
-def _saved_target_matches(conn, me, session, ud, data):
-    try:
-        clean = reports.validate_target_fields(data)
-        row = reports.get_target(conn, me["id"], session["id"], ud["date"])
-    except (dbconn.DatabaseUnavailable, ValidationError):
-        return None
-    if row is None:
-        return False
-    return all(row[k] == clean[k] for k in ("planned_minutes", "planned_physics", "planned_chemistry", "planned_biology", "planned_exercises", "notes"))
 
 
 def _outage_message(kind, day, verdict):
@@ -416,18 +466,13 @@ async def confirm(update, context):
                 f"✅ <b>Report received</b> for {ud['date'].strftime('%d %b')}.\n\n{esc(pts.breakdown())}\n\n"
                 "⏳ These points are <b>provisional</b> — the score stays pending until an admin approves your report."),
                 tg.kb([[("🏠 Menu", "u:menu")]]))
-        else:
-            _, created = reports.submit_target(conn, me, session, ud["date"], data, uid)
-            await tg.safe_edit(q, f"✅ Targets {'saved' if created else 'updated'} for {ud['date'].strftime('%d %b')}. "
-                                  "You can edit them until the deadline.", tg.kb([[("🏠 Menu", "u:menu")]]))
     except ValidationError as e:
         await tg.safe_edit(q, f"⚠️ {esc(e)}", tg.kb([[("🏠 Menu", "u:menu")]]))
     except dbconn.DatabaseUnavailable as e:
         log.warning("Database unavailable while saving a %s: %s", ud["kind"], e)
         verdict = None
         if me is not None and session is not None:
-            check = _saved_report_matches if ud["kind"] == "report" else _saved_target_matches
-            verdict = check(conn, me, session, ud, data)  # asks the database again: was it saved after all?
+            verdict = _saved_report_matches(conn, me, session, ud, data)  # asks the database again: was it saved after all?
         text = _outage_message(ud["kind"], ud["date"], verdict)
         if verdict is True:
             await tg.safe_edit(q, text, tg.kb([[("🏠 Menu", "u:menu")]]))
@@ -466,9 +511,7 @@ async def stale_button(update, context):
 def build_handlers():
     private_text = filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE
     conv = ConversationHandler(
-        entry_points=[CommandHandler("report", begin_report), CommandHandler("target", begin_target),
-                      CallbackQueryHandler(begin_report, pattern=r"^u:report$"),
-                      CallbackQueryHandler(begin_target, pattern=r"^u:target$")],
+        entry_points=[CommandHandler("report", begin_report), CallbackQueryHandler(begin_report, pattern=r"^u:report$")],
         states={
             PICK_DATE: [CallbackQueryHandler(pick_date, pattern=r"^fd:\d{4}-\d{2}-\d{2}$")],
             STEPS: [MessageHandler(private_text, on_step)],
@@ -479,10 +522,13 @@ def build_handlers():
                    CommandHandler(["start", "menu"], cancel)],
         conversation_timeout=900, allow_reentry=True, name="forms", persistent=False)
     return [
+        *checklist_flow.handlers(),
         conv,
         CommandHandler("start", start), CommandHandler("menu", menu), CommandHandler("register", register_cmd),
         CommandHandler("rename", rename_cmd), CommandHandler("profile", profile), CommandHandler("points", points),
         CommandHandler("history", history), CommandHandler("rules", rules),
+        CommandHandler("achievements", achievements_cmd), CommandHandler("ranks", ranks_cmd),
+        CallbackQueryHandler(achievements_cmd, pattern=r"^u:ach$"), CallbackQueryHandler(ranks_cmd, pattern=r"^u:ranks$"),
         CallbackQueryHandler(menu, pattern=r"^u:menu$"), CallbackQueryHandler(profile, pattern=r"^u:profile$"),
         CallbackQueryHandler(points, pattern=r"^u:points$"), CallbackQueryHandler(history, pattern=r"^u:history$"),
         CallbackQueryHandler(rules, pattern=r"^u:rules$"), CallbackQueryHandler(register_choice, pattern=r"^reg:"),

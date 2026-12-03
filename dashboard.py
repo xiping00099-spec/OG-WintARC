@@ -56,7 +56,7 @@ def render_dashboard(session, data, generated_at, scale=2):
     d = ImageDraw.Draw(img)
     d.text((S(margin), S(24)), "WINTER ARC", font=im.font(S(42), True), fill=im.WHITE)
     d.text((S(margin), S(76)), f"SESSION {int(session['session_number']):02d}  ·  STATISTICS DASHBOARD",
-           font=im.font(S(20), True), fill=im.LIME)
+           font=im.font(S(20), True), fill=im.GOLD)
     d.text((S(margin), S(108)), session["group_name"].upper(), font=im.font(S(16)), fill=im.WHITE)
     f = im.font(S(16), True)
     period = f"PERIOD {reports.date_range_label(session)}"
@@ -67,13 +67,13 @@ def render_dashboard(session, data, generated_at, scale=2):
 
     cards = [
         ("ACTIVE PARTICIPANTS", str(data["active_participants"]), im.WHITE),
-        ("APPROVED REPORTS", str(data["approved_reports"]), im.LIME),
+        ("APPROVED REPORTS", str(data["approved_reports"]), im.VIOLET),
         ("PENDING REPORTS", str(data["pending_reports"]), im.AMBER),
         ("VERIFIED STUDY HOURS", f"{data['verified_minutes'] / 60:.1f}", im.WHITE),
         ("GROSS POINTS", str(data["gross_points"]), im.WHITE),
         ("PENALTY DEDUCTIONS", f"-{data['penalty_total']}" if data["penalty_total"] else "0", im.RED),
-        ("NET POINTS", str(data["net_points"]), im.LIME),
-        ("FULL-GREEN DAYS", str(data["success_days"]), im.LIME),
+        ("NET POINTS", str(data["net_points"]), im.GOLD),
+        ("FULL-GREEN DAYS", str(data["success_days"]), im.GREEN),
         ("PARTIAL DAYS", str(data["partial_days"]), im.WHITE),
         ("LONGEST CURRENT STREAK", str(data["longest_current_streak"]), im.WHITE),
     ]
@@ -107,7 +107,7 @@ def render_dashboard(session, data, generated_at, scale=2):
         else:
             vals = [str(i + 1), "—", "", "", "", "", ""]
         for (label, x, anchor), v in zip(cols, vals):
-            color = im.LIME if label == "NET" else (im.RED if label == "PENALTY" and v not in ("0", "") else im.WHITE)
+            color = im.GOLD if label == "NET" else (im.RED if label == "PENALTY" and v not in ("0", "") else im.WHITE)
             d.text((S(x), S(y)), v, font=f_n if label == "PARTICIPANT" else f_r, fill=color, anchor=anchor)
     d.text((S(margin), S(H - 26)), f"Generated {generated_at.strftime('%d %b %Y, %H:%M')} IST  ·  {reports.session_title(session)}",
            font=im.font(S(12)), fill=im.MUTED, anchor="lm")

@@ -1,5 +1,6 @@
 process.env.AWS_EXECUTION_ENV = 'AWS_Lambda_nodejs20.x';
 const chromium = require('@sparticuz/chromium').default; const puppeteer = require('puppeteer-core');
+if (process.env.NO_SHOTS) { require('puppeteer-core').Page.prototype.screenshot = async () => Buffer.alloc(0); }  // behaviour checks only: skip the slow screenshots
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:18090', SH = (process.env.SHOTS_DIR || './shots') + '/';
 require('fs').mkdirSync(SH, { recursive: true });
 const results = []; const ok = (name, cond, extra = '') => { results.push([cond ? 'PASS' : 'FAIL', name, extra]); };
@@ -71,19 +72,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok('reduced motion lamp lights quickly', (await cls(r, '#intro')).includes('lit'));
   await sleep(1800); ok('reduced motion intro auto-continues', !(await visible(r, '#intro')));
 
-  // 5. theme toggle persists
+  // 5. dark is the only theme (violet + gold); there is no toggle
   p = await ctxPage(); await p.goto(BASE + '/', { waitUntil: 'networkidle0' }); await p.click('[data-intro-skip]'); await sleep(1200);
-  ok('default theme light', (await p.$eval('html', e => e.dataset.theme)) === 'light');
-  await p.click('.theme-btn'); await sleep(700);
-  ok('toggle -> dark', (await p.$eval('html', e => e.dataset.theme)) === 'dark');
+  ok('theme is dark', (await p.$eval('html', e => e.dataset.theme)) === 'dark');
+  ok('no theme toggle', (await p.$('.theme-btn')) === null);
   await p.screenshot({ path: SH + '04-home-dark.png' });
+  await p.evaluate(() => localStorage.setItem('wa.theme', 'light'));
   await p.reload({ waitUntil: 'networkidle0' });
-  ok('dark persists after reload', (await p.$eval('html', e => e.dataset.theme)) === 'dark');
-  const bg = await p.$eval('body', e => getComputedStyle(e).backgroundColor); ok('dark background applied', bg === 'rgb(11, 11, 13)', bg);
+  ok('a stale light preference is ignored', (await p.$eval('html', e => e.dataset.theme)) === 'dark');
+  const bg = await p.$eval('body', e => getComputedStyle(e).backgroundColor); ok('dark background applied', bg === 'rgb(9, 6, 15)', bg);
 
   // 6. every page loads w/o errors, counters finish, nothing overflows (desktop)
   const pages = ['/', '/calendar?p=2', '/leaderboard', '/leaderboard?kind=streak', '/streaks', '/stats', '/participants', '/participant/2', '/about', '/settings', '/admin/login', '/nope'];
-  await p.evaluate(() => localStorage.setItem('wa.theme', 'light'));
   let i = 0;
   for (const path of pages) {
     const q = await ctxPage(); await q.evaluate(() => 0);
@@ -105,7 +105,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // 6b. creator name renders with bundled glyphs
   p = await ctxPage(); await p.goto(BASE + '/about', { waitUntil: 'networkidle0' }); await sleep(800);
-  ok('creator name shown exactly (plain A)', (await p.$eval('.about-hero .name', n => n.textContent)) === 'Aʀcᴀɴᴇ ( OG ASSOCIATION )', await p.$eval('.about-hero .name', n => n.textContent));
+  ok('creator name shown exactly (plain A)', (await p.$eval('.cr-hero .name', n => n.textContent)) === 'Aʀcᴀɴᴇ ( OG ASSOCIATION )', await p.$eval('.cr-hero .name', n => n.textContent));
   ok('footer credit shows same name', (await p.$eval('.site-footer .creator-name', n => n.textContent)) === 'Aʀcᴀɴᴇ ( OG ASSOCIATION )');
   ok('creator link points to Telegram', (await p.$eval('.handle', a => a.href)) === 'https://t.me/TalkToArcane' && (await p.$eval('.handle', a => a.target)) === '_blank');
   await p.screenshot({ path: SH + '11-about.png' });
@@ -138,10 +138,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // 9. admin: login, dashboard, confirm dialogs
   await p.goto(BASE + '/admin/login', { waitUntil: 'networkidle0' });
-  await p.type('#pw', 'wrong-pass'); await p.click('button[type=submit]'); await sleep(800);
+  await p.type('#pw', 'wrong-pass'); await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0', timeout: 30000 }), p.click('button[type=submit]')]); await sleep(300);  // a wrong password is answered slowly on purpose
   ok('wrong password shows error state', (await p.$eval('.notice.bad', n => n.textContent)).includes('password') && await visible(p, '.doctor[data-state=error]'));
   await p.screenshot({ path: SH + '06-admin-login-error.png' });
-  await p.type('#pw', 'demo-password-123'); await p.click('button[type=submit]'); await p.waitForNavigation({ waitUntil: 'networkidle0' }).catch(() => {}); await sleep(800);
+  await p.type('#pw', 'demo-password-123'); await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0', timeout: 30000 }), p.click('button[type=submit]')]); await sleep(300);
   ok('admin dashboard after login', (await p.content()).includes('Control room'));
   await p.screenshot({ path: SH + '07-admin-dashboard.png', fullPage: true });
   await p.click('form[action="/admin/logout"] button'); await sleep(500);
@@ -165,7 +165,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await m.tap('.menu-btn'); await sleep(700); await m.screenshot({ path: SH + '23-mobile-menu.png' });
   ok('mobile menu opens', await m.evaluate(() => document.documentElement.classList.contains('menu-open')) && await visible(m, '.nav a'));
   const sheet = await m.$eval('.nav', n => { const r = n.getBoundingClientRect(); const links = [...n.querySelectorAll('a')].filter(a => { const b = a.getBoundingClientRect(); return b.height > 20 && b.top >= 0 && b.bottom <= innerHeight && +getComputedStyle(a).opacity > .9; }).length; return { w: r.width, h: r.height, vw: innerWidth, vh: innerHeight, top: r.top, links }; });
-  ok('mobile menu sheet covers the screen with all 8 links visible', sheet.w >= sheet.vw - 1 && sheet.h >= sheet.vh - 70 && sheet.links === 8, JSON.stringify(sheet));
+  ok('mobile menu sheet covers the screen with all 10 links visible', sheet.w >= sheet.vw - 1 && sheet.h >= sheet.vh - 70 && sheet.links === 10, JSON.stringify(sheet));
   ok('menu button aria-expanded true', (await m.$eval('.menu-btn', e => e.getAttribute('aria-expanded'))) === 'true');
   await m.keyboard.press('Escape'); await sleep(400);
   ok('Escape closes mobile menu', !(await m.evaluate(() => document.documentElement.classList.contains('menu-open'))));

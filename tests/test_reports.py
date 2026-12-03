@@ -100,9 +100,12 @@ def test_session_boundaries_and_future(conn, session, alice):
             reports.submit_report(conn, alice, session, bad, report_data(), 1001, by_admin=True)
     with pytest.raises(ValidationError):
         reports.submit_report(conn, alice, session, D(2026, 11, 11), report_data(), 1001)  # future
-    with pytest.raises(ValidationError):  # outside the 2-day participant window
+    with pytest.raises(ValidationError):  # the deadline for Nov 8 passed on Nov 9 at 10:00
         reports.submit_report(conn, alice, session, D(2026, 11, 8), report_data(), 1001)
-    reports.submit_report(conn, alice, session, D(2026, 11, 9), report_data(), 1001)  # yesterday is fine
+    with pytest.raises(ValidationError):  # test clock is Nov 10 20:00: yesterday's deadline (Nov 10 10:00) is gone
+        reports.submit_report(conn, alice, session, D(2026, 11, 9), report_data(), 1001)
+    reports.submit_report(conn, alice, session, D(2026, 11, 9), report_data(), 1001,
+                          now=datetime(2026, 11, 10, 9, 59, tzinfo=config.TZ))  # yesterday is fine until 10:00
 
 
 # ------------------------------------------------------------ penalties

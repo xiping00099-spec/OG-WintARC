@@ -1,4 +1,4 @@
-"""chart.py - the black & lime WINTER ARC attendance chart, drawn directly with Pillow (no emojis)."""
+"""chart.py - the black, violet & gold WINTER ARC attendance chart, drawn directly with Pillow (no emojis)."""
 import math
 
 from PIL import Image, ImageDraw
@@ -41,7 +41,7 @@ def _render_page(session, rows, page_no, page_count, generated_at, k):
     # ---- header
     d.text((S(margin), S(26)), "WINTER ARC" if session["name"].upper() == "WINTER ARC" else session["name"].upper(),
            font=im.font(S(46), True), fill=im.WHITE)
-    d.text((S(margin), S(80)), f"SESSION {int(session['session_number']):02d}", font=im.font(S(22), True), fill=im.LIME)
+    d.text((S(margin), S(80)), f"SESSION {int(session['session_number']):02d}", font=im.font(S(22), True), fill=im.GOLD)
     sw = im.text_w(d, f"SESSION {int(session['session_number']):02d}", im.font(S(22), True))
     d.text((S(margin) + sw + S(18), S(82)), session["group_name"].upper(), font=im.font(S(20)), fill=im.WHITE)
     right = S(width - margin)
@@ -87,7 +87,7 @@ def _render_page(session, rows, page_no, page_count, generated_at, k):
             im.draw_status_square(d, box, rec.status, k, dim=rec.future)
         vals = [f"{s.verified_minutes / 60:.1f}", str(s.gross_points), f"-{s.penalty_total}" if s.penalty_total else "0",
                 str(s.net_points), str(s.current_streak)]
-        colors = [im.WHITE, im.WHITE, im.RED if s.penalty_total else im.MUTED, im.LIME, im.WHITE]
+        colors = [im.WHITE, im.WHITE, im.RED if s.penalty_total else im.MUTED, im.GREEN, im.WHITE]
         for j, (v, c) in enumerate(zip(vals, colors)):
             d.text((S(x_stats + j * stat_w + stat_w / 2), S(y + row_h / 2)), v, font=f_val if j != 3 else f_name,
                    fill=c, anchor="mm")

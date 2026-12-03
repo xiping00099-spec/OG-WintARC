@@ -41,7 +41,7 @@ def setup_logging(cfg):
 
 COMMANDS = [("start", "Open the menu"), ("menu", "Main menu"), ("register", "Join the challenge"), ("target", "Submit daily targets"),
             ("report", "Submit daily report"), ("profile", "My profile"), ("points", "My daily points"), ("history", "My history"),
-            ("leaderboard", "Leaderboard"), ("rules", "Challenge rules"), ("chart", "Attendance chart"), ("dashboard", "Statistics dashboard"),
+            ("leaderboard", "Leaderboard"), ("rules", "Challenge rules"), ("achievements", "My rank, milestones & badges"), ("ranks", "Rank ladder"), ("chart", "Attendance chart"), ("dashboard", "Statistics dashboard"),
             ("myid", "Show my Telegram ID"), ("cancel", "Cancel current action")]
 
 

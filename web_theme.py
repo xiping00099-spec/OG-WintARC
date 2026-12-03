@@ -12,7 +12,7 @@ from web_theme_base import q
 
 STATIC_DIR = Path(__file__).resolve().parent / "web_static"
 STATIC_FILES = {"app.css": "text/css; charset=utf-8", "app.js": "application/javascript; charset=utf-8",
-                "boot.js": "application/javascript; charset=utf-8",
+                "boot.js": "application/javascript; charset=utf-8", "creator.css": "text/css; charset=utf-8", "creator.js": "application/javascript; charset=utf-8",
                 "arc-latin.woff": "font/woff"}
 _version_cache = {}
 
@@ -30,14 +30,13 @@ def asset_version() -> str:
 
 NAV = [("home", "Home", "Home", "/"), ("calendar", "Calendar", "Calendar", "/calendar"), ("leaderboard", "Leaderboard", "Leaderboard", "/leaderboard"),
        ("streaks", "Streaks", "Streaks", "/streaks"), ("stats", "Statistics", "Statistics", "/stats"),
-       ("participants", "Participants", "Participants", "/participants"), ("admin", "Admin", "Admin", "/admin"),
+       ("participants", "Participants", "Participants", "/participants"), ("sessions", "Sessions", "Sessions", "/sessions"),
+       ("ranks", "Ranks", "Rank ladder", "/ranks"), ("admin", "Admin", "Admin", "/admin"),
        ("about", "Creator", "About the Creator", "/about")]
 
 FAVICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b0b0d'/%3E"
            "%3Ccircle cx='32' cy='32' r='11' fill='%23b9f24a'/%3E%3C/svg%3E")
 
-ICON_SUN = '<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
-ICON_MOON = '<svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13.2A8.5 8.5 0 1 1 10.8 3a6.8 6.8 0 0 0 10.2 10.2z"/></svg>'
 ICON_GEAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
 ICON_MENU = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>'
 
@@ -84,27 +83,26 @@ def intro_scene(session) -> str:
 
 
 # ------------------------------------------------------------------ page frame
-def layout(title, body, active, session=None, url=lambda p, **k: p, sessions=()):
+def layout(title, body, active, session=None, url=lambda p, **k: p, sessions=(), head_extra="", foot_extra=""):
     v = asset_version()
     cur = ' aria-current="page"'
     links = "".join(f'<a href="{q(url(p))}" style="--n:{i}"{cur if k == active else ""}><span class="short">{short}</span><span class="long">{long}</span></a>'
                     for i, (k, short, long, p) in enumerate(NAV))
     sessions_menu = ""
     if len(sessions) > 1:
-        items = "".join(f'<a href="/?s={s["id"]}">Session {int(s["session_number"]):02d}{" · archived" if s["archived"] else ""}</a>' for s in sessions)
+        items = "".join(f'<a href="/?s={s["id"]}">Session {int(s["session_number"]):02d}{" · archived" if s["archived"] else ""}</a>' for s in sessions) + '<a href="/sessions">Session archive →</a>'
         sessions_menu = f'<details class="menu"><summary class="icon-btn" aria-label="Switch session"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></summary><div class="menu-panel">{items}</div></details>'
     creator = config.CREATOR
-    return f"""<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8">
+    return f"""<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#fbfbf9"><meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#09060f"><meta name="color-scheme" content="dark">
 <title>{q(title)} · {q(creator["project"])}</title><link rel="icon" href="{FAVICON}">
-<link rel="stylesheet" href="/static/app.css?v={v}"><script src="/static/boot.js?v={v}"></script><script src="/static/app.js?v={v}" defer></script></head>
+<link rel="stylesheet" href="/static/app.css?v={v}"><script src="/static/boot.js?v={v}"></script><script src="/static/app.js?v={v}" defer></script>{head_extra}</head>
 <body><a class="skip" href="#main">Skip to content</a>
 {intro_scene(session)}
 <header class="site-header"><div class="bar"><a class="brand" href="{q(url('/'))}" aria-label="Winter Arc home"><i></i>{q(creator["project"])}</a>
 <nav class="nav" id="site-nav" aria-label="Primary"><span class="nav-ind" aria-hidden="true"></span>{links}</nav>
 <div class="tools">{sessions_menu}<a class="icon-btn" href="{q(url('/settings'))}" aria-label="Settings">{ICON_GEAR}</a>
-<button type="button" class="icon-btn theme-btn" aria-label="Switch between light and dark theme">{ICON_SUN}{ICON_MOON}</button>
 <button type="button" class="icon-btn menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="site-nav">{ICON_MENU}</button></div></div></header>
 <main id="main" tabindex="-1">{body}</main>
 <footer class="site-footer"><div class="in"><p class="credit">Created by <b class="creator-name">{q(creator["name"])}</b> · <a href="{q(config.creator_telegram_url())}" rel="noopener" target="_blank">@{q(creator["telegram_username"])}</a></p>
@@ -113,7 +111,7 @@ def layout(title, body, active, session=None, url=lambda p, **k: p, sessions=())
 <div class="busy" role="status" aria-live="polite">{doctor("loading", 34, decorative=True)}<span>Loading…</span></div>
 <dialog id="confirm" class="dlg" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title">Are you sure?</h2><p></p>
 <div class="btn-row"><button class="btn ghost" value="cancel">Cancel</button><button class="btn" value="ok">Confirm</button></div></form></dialog>
-</body></html>"""
+{foot_extra}</body></html>"""
 
 
 # ------------------------------------------------------------------ building blocks

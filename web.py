@@ -10,6 +10,7 @@ profiles, settings, About the Creator and a read-only admin control room.
 """
 import gzip
 import hmac
+import json
 import contextlib
 import hashlib
 import logging
@@ -25,16 +26,22 @@ from urllib.parse import parse_qs, urlparse
 import config
 import dashboard
 import database as db
+import achievements
+import adjustments
 import dbconn
 import export
 import leaderboard
+import media
 import participants as ppl
 import reports
+import targets
 import scoring
+import web_badges as wb
+import web_characters as wc
 import web_charts as charts
 from utils import fmt_hours, fmt_minutes
 from web_doctor import STATES as DOCTOR_STATES, doctor
-from web_theme import (STATIC_DIR, STATIC_FILES, count, empty_state, human_range, initials, layout, meter, page_head,
+from web_theme import (STATIC_DIR, STATIC_FILES, asset_version, count, empty_state, human_range, initials, layout, meter, page_head,
                        stat_item, stats_row, status_dot)
 from web_theme_base import q
 
@@ -101,13 +108,34 @@ class Ctx:
         return [s for s in self.summaries if s.active]
 
     @property
+    def ranks(self):
+        if not hasattr(self, "_ranks"):
+            self._ranks = achievements.list_ranks(self.conn)
+        return self._ranks
+
+    @property
+    def badges(self):
+        """{participant_id: [permanent badges, most prestigious first]} (all sessions: a badge never expires)."""
+        if not hasattr(self, "_badges"):
+            self._badges = achievements.badges_by_participant(self.conn)
+        return self._badges
+
+    @property
     def targets_today(self):
+        """Old-style planned hours for today (kept readable for days that were planned before checklists existed)."""
         rows = self.conn.execute("SELECT participant_id, planned_minutes FROM daily_targets WHERE session_id=? AND target_date=?",
                                  (self.session["id"], self.today.isoformat())).fetchall()
         return {r["participant_id"]: r["planned_minutes"] for r in rows}
 
-    def page(self, title, body, active):
-        return layout(title, body, active, self.session, self.url, self.sessions)
+    @property
+    def checklists_today(self):
+        """{participant_id: (done, total, has_image)} for today's visible target checklists (one query)."""
+        if not hasattr(self, "_checklists_today"):
+            self._checklists_today = targets.summaries_for_date(self.conn, self.session["id"], self.today)
+        return self._checklists_today
+
+    def page(self, title, body, active, head_extra="", foot_extra=""):
+        return layout(title, body, active, self.session, self.url, self.sessions, head_extra, foot_extra)
 
     def close(self):
         self.conn.close()
@@ -122,23 +150,32 @@ def link(ctx, s):
     return f'<a href="{q(ctx.url("/participant/" + str(s.participant_id)))}">{q(s.name)}</a>'
 
 
+def name_cell(ctx, s):
+    """Name + current-session rank + permanent badges from earlier (and this) sessions. Badges never affect the ranking."""
+    rank = achievements.rank_for(ctx.ranks, s.net_points)
+    return f'{link(ctx, s)}<span class="name-tags">{wb.rank_chip(rank, compact=True)}{wb.badge_chips(ctx.badges.get(s.participant_id, []))}</span>'
+
+
 def legend():
     items = [("GREEN", "Full green"), ("HALF", "Partial"), ("RED", "Failed"), ("PENDING", "Pending report"), ("HEALTH", "Health day"), ("EMPTY", "No record")]
-    return '<div class="legend" aria-label="Legend">' + "".join(f'<span>{status_dot(k)}{t}</span>' for k, t in items) + "</div>"
+    return ('<div class="legend" aria-label="Legend">' + "".join(f'<span>{status_dot(k)}{t}</span>' for k, t in items)
+            + f'<span class="lg-ice">{wb.ICE}Streak frozen</span></div>')
 
 
 def day_button(rec, with_data=True):
     st = rec.status
     short = fmt_minutes(rec.minutes).replace(" ", "") if rec.minutes else {"PENDING": "pending", "RED": "failed", "HEALTH": "health"}.get(st, "")
-    status = STATUS_NAME[st] + (" (set by admin)" if rec.source == "override" else "")
+    status = (STATUS_NAME[st] + (" (set by admin)" if rec.source == "override" else "")
+              + (" · streak frozen: the streak is protected, the day and its penalty are unchanged" if rec.frozen else ""))
     study = fmt_minutes(rec.minutes) if rec.minutes else ""
     points = (f"{rec.points.gross}  ({rec.points.study_points} hours + {rec.points.exercise_points} exercise + {rec.points.subject_points} subjects)" if rec.points else "")
     penalty = f"−{rec.penalty}" if rec.penalty else ""
+    target = f"{fmt_minutes(rec.target_minutes)} target" if rec.target_minutes else ""
     label = day_label(rec.day)
     aria = f"{label}: {status}" + (f", {study}" if study else "")
-    return (f'<button type="button" class="day {st}{" fut" if rec.future else ""}" data-label="{q(label)}" data-status="{q(status)}" data-study="{q(study)}" '
-            f'data-report="{q(REPORT_NAME.get(rec.report_status, ""))}" data-points="{q(points)}" data-penalty="{q(penalty)}" aria-pressed="false" aria-label="{q(aria)}">'
-            f'{rec.day.day}<small>{q(short)}</small></button>')
+    return (f'<button type="button" class="day {st}{" fut" if rec.future else ""}{" frozen" if rec.frozen else ""}" data-label="{q(label)}" data-status="{q(status)}" data-study="{q(study)}" '
+            f'data-report="{q(REPORT_NAME.get(rec.report_status, ""))}" data-points="{q(points)}" data-penalty="{q(penalty)}" data-target="{q(target)}" aria-pressed="false" aria-label="{q(aria)}">'
+            f'{rec.day.day}<small>{q(short)}</small>{wb.ICE if rec.frozen else ""}</button>')
 
 
 def month_calendars(s):
@@ -181,8 +218,15 @@ def today_progress(ctx, s):
     if rec is None:
         return '<span class="muted small">Not running today</span>'
     planned = ctx.targets_today.get(s.participant_id)
+    ck = ctx.checklists_today.get(s.participant_id)
     if rec.report_status in ("pending", "correction_requested"):
         return f'<span class="small">{status_dot("PENDING")} Report pending</span>'
+    if ck is not None:  # the personal checklist: tasks done of tasks set (separate from points and streaks)
+        done, total, has_image = ck
+        if total:
+            pct = round(100 * done / total)
+            return f'<small>{done} of {total} tasks · {pct}%</small>{meter(pct)}'
+        return '<span class="small">🖼 Target image set</span>' if has_image else '<span class="muted small">No target set</span>'
     if planned:
         pct = min(100, rec.minutes / planned * 100)
         return f'<small>{fmt_minutes(rec.minutes)} of {fmt_minutes(planned)}</small>{meter(pct)}'
@@ -234,7 +278,7 @@ def page_home(ctx):
                   f'<div><div class="eyebrow">Today · {day_label(ctx.today)}</div><h2 class="h2" style="margin:6px 0 14px">How the team is doing</h2><div class="chips">{chips}</div></div>'
                   f'{doctor(state, 84, decorative=True)}</div></section>')
     if ranked:
-        rows = "".join(f'<tr class="{"top" if r <= 3 else ""}"><td class="rank"><span class="medal m{r if r <= 3 else 0}">{r}</span></td><td class="name">{link(ctx, s)}</td>'
+        rows = "".join(f'<tr class="{"top" if r <= 3 else ""}"><td class="rank"><span class="medal m{r if r <= 3 else 0}">{r}</span></td><td class="name">{name_cell(ctx, s)}</td>'
                        f'<td class="r num" data-l="Net points"><b>{s.net_points}</b> <span class="muted small">pts</span></td><td class="r num" data-l="Hours">{fmt_hours(s.verified_minutes)}</td></tr>' for r, s in ranked[:3])
         board = (f'<section class="section"><div class="head reveal"><h2 class="h2">Leading the board</h2><a class="link-arrow" href="{q(ctx.url("/leaderboard"))}">Full leaderboard</a></div>'
                  f'<div class="card pad-0 reveal"><table class="board"><tbody>{rows}</tbody></table></div></section>')
@@ -262,7 +306,7 @@ def page_leaderboard(ctx, kind, page):
     rows = ""
     for r, s in ranked[page * size:(page + 1) * size]:
         net_cell = "" if kind == "net" else f'<td class="r num" data-l="Net points">{s.net_points}</td>'
-        rows += (f'<tr class="{"top" if r <= 3 else ""}"><td class="rank"><span class="medal m{r if r <= 3 else 0}">{r}</span></td><td class="name">{link(ctx, s)}</td>'
+        rows += (f'<tr class="{"top" if r <= 3 else ""}"><td class="rank"><span class="medal m{r if r <= 3 else 0}">{r}</span></td><td class="name">{name_cell(ctx, s)}</td>'
                  f'<td class="r num" data-l="{q(leaderboard.BOARDS[kind][1])}"><b>{q(main(s))}</b></td><td class="r num" data-l="Hours">{fmt_hours(s.verified_minutes)}</td>'
                  f'{net_cell}<td class="r num" data-l="Streak">{s.current_streak}</td><td class="today-cell" data-l="Today\'s target">{today_progress(ctx, s)}</td></tr>')
     table = ('<div class="card pad-0 reveal"><table class="board"><thead><tr><th>#</th><th>Participant</th><th class="r">' + q(leaderboard.BOARDS[kind][1]) +
@@ -280,7 +324,11 @@ def streak_series(act, days):
     for d in days:
         top = 0
         for s in act:
-            runs[s.participant_id] = runs[s.participant_id] + 1 if s.days[d].status == scoring.GREEN else 0
+            rec = s.days[d]
+            if rec.status in scoring.STREAK_OK:
+                runs[s.participant_id] += 1
+            elif not (rec.frozen or rec.status == scoring.PENDING):  # a frozen or still-pending day neither counts nor breaks
+                runs[s.participant_id] = 0
             top = max(top, runs[s.participant_id])
         best.append(top)
     return best
@@ -303,7 +351,7 @@ def page_streaks(ctx):
     hero = stats_row([stat_item("Leading streak", count(lead.current_streak, 0, "<small>days</small>"), lead.name if lead.current_streak else "no active streak yet"),
                       stat_item("Longest streak so far", count(max(s.longest_streak for s in act), 0, "<small>days</small>")),
                       stat_item("Participants on a streak", count(sum(1 for s in act if s.current_streak > 0)))])
-    rows = "".join(f'<tr><td class="rank"><span class="medal m{i if i <= 3 else 0}">{i}</span></td><td class="name">{link(ctx, s)}</td>'
+    rows = "".join(f'<tr><td class="rank"><span class="medal m{i if i <= 3 else 0}">{i}</span></td><td class="name">{name_cell(ctx, s)}</td>'
                    f'<td class="r num" data-l="Current"><b>{s.current_streak}</b></td><td data-l="Progress" style="min-width:140px">{meter(s.current_streak / total * 100)}</td>'
                    f'<td class="r num" data-l="Longest">{s.longest_streak}</td><td class="r num" data-l="Full-green days">{s.success_days}</td></tr>' for i, s in enumerate(act, 1))
     table = ('<div class="card pad-0 reveal" style="margin-top:28px"><table class="board"><thead><tr><th>#</th><th>Participant</th><th class="r">Current</th><th></th>'
@@ -368,7 +416,7 @@ def page_stats(ctx):
             f'{meter(pct)}<p class="muted small" style="margin-top:10px">Day {data["day_no"]} of {total_days} · {q(human_range(sess))}</p></div>')
     totals = stats_row([stat_item("Physics questions", count(sum(s.physics_total for s in act))), stat_item("Chemistry questions", count(sum(s.chemistry_total for s in act))),
                         stat_item("Biology questions", count(sum(s.biology_total for s in act))), stat_item("Exercise sessions", count(sum(s.exercise_total for s in act)))])
-    rows = "".join(f'<tr><td class="rank"><span class="medal m{i if i <= 3 else 0}">{i}</span></td><td class="name">{link(ctx, s)}</td><td class="r num" data-l="Net points"><b>{s.net_points}</b> <span class="muted small">pts</span></td><td class="r num" data-l="Hours">{fmt_hours(s.verified_minutes)}</td></tr>'
+    rows = "".join(f'<tr><td class="rank"><span class="medal m{i if i <= 3 else 0}">{i}</span></td><td class="name">{name_cell(ctx, s)}</td><td class="r num" data-l="Net points"><b>{s.net_points}</b> <span class="muted small">pts</span></td><td class="r num" data-l="Hours">{fmt_hours(s.verified_minutes)}</td></tr>'
                    for i, s in enumerate(data["top5"], 1))
     top5 = f'<div class="card pad-0 reveal"><table class="board"><tbody>{rows}</tbody></table></div>'
     body = (head + top + f'<section class="section"><div class="grid g2">{prog}{c_att}</div></section><section class="section"><div class="grid g2">{c_daily}{c_week}</div></section>'
@@ -418,7 +466,7 @@ def page_participant(ctx, pid):
     state = doctor_state_for(s, ctx.today)
     hero = (f'<div class="page-head reveal"><div class="person"><div class="initials" style="width:64px;height:64px;font-size:1.3rem">{q(initials(s.name))}</div><div class="meta">'
             f'<div class="eyebrow">{"School-going" if s.school_type == "school" else "Dummy-school"}{"" if s.active else " · inactive"}</div><h1 class="h1" style="margin-top:4px">{q(s.name)}</h1></div></div>{doctor(state, 96)}</div>')
-    stats = stats_row([stat_item("Net points", count(s.net_points), f"gross {s.gross_points} − penalties {s.penalty_total}"),
+    stats = stats_row([stat_item("Net points", count(s.net_points), f"gross {s.gross_points} + milestones {s.bonus_points}" + (f" {s.adjustment_total:+d} admin" if s.adjustment_total else "") + f" − penalties {s.penalty_total}"),
                        stat_item("Verified study", count(s.verified_minutes / 60, 1, "<small>h</small>"), f"avg {fmt_hours(s.avg_minutes)} per day"),
                        stat_item("Current streak", count(s.current_streak, 0, "<small>days</small>"), f"longest {s.longest_streak}"),
                        stat_item("Full-green days", count(s.success_days), f"{s.partial_days} partial · {s.unsuccessful_days} failed"),
@@ -448,21 +496,84 @@ def page_participant(ctx, pid):
                      f'<td class="r num"><b>{p.gross if p else 0}</b></td><td class="r num">{"−" + str(r.penalty) if r.penalty else "0"}</td></tr>')
     table = (('<div class="card pad-0 scroll-x reveal"><table class="tbl"><thead><tr><th>Date</th><th>Status</th><th class="r">Study</th><th class="r">Hours</th><th class="r">Exercise</th><th class="r">Subjects</th>'
               '<th class="r">Gross</th><th class="r">Penalty</th></tr></thead><tbody>' + rows + "</tbody></table></div>") if rows else empty_state("No approved days yet", "Points appear here once an admin approves a report."))
-    body = (hero + stats + extra + f'<section class="section"><div class="head"><h2 class="h2">Calendar</h2></div>{calendar_block(s)}</section>' + subj
+    body = (hero + stats + targets_section(ctx, s) + achievements_section(ctx, s) + extra + f'<section class="section"><div class="head"><h2 class="h2">Calendar</h2></div>{calendar_block(s)}</section>' + subj
             + f'<section class="section"><div class="head"><h2 class="h2">Daily points</h2></div>{table}</section>')
     return ctx.page(s.name, body, "participants")
 
 
+def creator_stats(conn):
+    """Real numbers from the database (never typed in): the 'by the numbers' strip on the Creator page."""
+    r = conn.execute(
+        "SELECT (SELECT COUNT(*) FROM sessions) AS sessions, (SELECT COUNT(DISTINCT participant_id) FROM session_members) AS people, "
+        "(SELECT COUNT(*) FROM daily_reports WHERE status='approved') AS reports, "
+        "(SELECT COALESCE(SUM(independent_minutes + school_minutes), 0) FROM daily_reports WHERE status='approved') AS minutes, "
+        "(SELECT COUNT(*) FROM milestone_awards WHERE scope='session') AS milestones, (SELECT COUNT(*) FROM badges) AS badges").fetchone()
+    return {k: r[k] for k in r.keys()}
+
+
+_ICON = lambda p: ('<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" '
+                   f'stroke-linejoin="round" aria-hidden="true" focusable="false">{p}</svg>')
+PILLAR_ICONS = {
+    "Discipline": _ICON('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>'),
+    "Consistency": _ICON('<rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M8.5 15l2.3 2.3L15.5 13"/>'),
+    "Focused study": _ICON('<path d="M3 6.5C6 5 9 5 12 7c3-2 6-2 9-.5v12c-3-1.5-6-1.5-9 .5-3-2-6-2-9-.5z"/><path d="M12 7v12"/>'),
+    "Personal growth": _ICON('<path d="M4 18l6-6 4 4 6-8"/><path d="M15 8h5v5"/>'),
+}
+
+
 def page_about(ctx):
     c = config.CREATOR
-    pillars = "".join(f'<div>{a}<small>{b}</small></div>' for a, b in (("Discipline", "show up on purpose"), ("Consistency", "day after day"), ("Focused study", "deep, undistracted work"), ("Personal growth", "a little better each day")))
-    body = (f'<section class="about-hero"><div class="eyebrow reveal">About the Creator</div><div class="reveal" style="--i:1">{doctor("welcome", 104)}</div>'
-            f'<h1 class="name reveal" style="--i:2">{q(c["name"])}</h1><a class="handle reveal" style="--i:3" href="{q(config.creator_telegram_url())}" target="_blank" rel="noopener" aria-label="Open @{q(c["telegram_username"])} on Telegram">@{q(c["telegram_username"])}</a></section>'
-            f'<div class="about-body stagger"><p>{q(c["project"])} is a study challenge built on a simple belief: lasting progress comes from showing up every day, not from rare bursts of effort.</p>'
-            '<p>Each day, participants set a target, study with focus and report honestly. An admin reviews every report before it counts, so every number on this site is earned rather than claimed.</p>'
-            f'<div class="pillars">{pillars}</div>'
-            f'<p class="muted" style="font-size:1rem">Questions, feedback or ideas? Message <a class="accent" href="{q(config.creator_telegram_url())}" target="_blank" rel="noopener">@{q(c["telegram_username"])}</a> on Telegram.</p></div>')
-    return ctx.page("About the Creator", body, "about")
+    stats = creator_stats(ctx.conn)
+    url = ctx.url
+    tg_url = q(config.creator_telegram_url())
+    pillars = "".join(f'<div class="cr-pillar reveal" style="--i:{i}">{PILLAR_ICONS[a]}<b>{a}</b><small>{b}</small></div>' for i, (a, b) in enumerate((
+        ("Discipline", "show up on purpose"), ("Consistency", "day after day"), ("Focused study", "deep, undistracted work"), ("Personal growth", "a little better each day"))))
+    chips = lambda items: '<div class="cr-links">' + "".join(items) + "</div>"
+    link = lambda path, label: f'<a href="{q(url(path))}">{label}</a>'
+    cards = (
+        f'<div class="cr-card reveal"><div class="eyebrow">Telegram</div><h3>The bot</h3><p>Register, set a checklist of daily targets, submit your report and get reminders. '
+        f'An admin reviews every report before it counts.</p>{chips(f'<span class="cmd">{t}</span>' for t in ("/target", "/report", "/achievements"))}</div>'
+        f'<div class="cr-card reveal" style="--i:1"><div class="eyebrow">Web</div><h3>The website</h3><p>A live leaderboard, an attendance calendar, streaks, statistics and a profile for every participant.</p>'
+        f'{chips([link("/leaderboard", "Leaderboard"), link("/calendar", "Calendar"), link("/streaks", "Streaks"), link("/stats", "Statistics")])}</div>'
+        f'<div class="cr-card reveal" style="--i:2"><div class="eyebrow">History</div><h3>Sessions &amp; archive</h3><p>Each challenge runs as its own session. Finished sessions stay in the archive with their final standings and badges.</p>'
+        f'{chips([link("/sessions", "Session archive")])}</div>'
+        f'<div class="cr-card reveal" style="--i:3"><div class="eyebrow">Recognition</div><h3>Ranks &amp; badges</h3><p>Ranks from Initiate to Arcane, milestones for study hours and streaks, Streak Freezes, '
+        f'and badges that stay beside your name for good.</p>{chips([link("/ranks", "The rank ladder")])}</div>')
+    numbers = stats_row([stat_item("Sessions", count(stats["sessions"])), stat_item("Participants", count(stats["people"])),
+                         stat_item("Approved reports", count(stats["reports"])), stat_item("Verified study", count(stats["minutes"] / 60, 0, "<small>h</small>")),
+                         stat_item("Milestones", count(stats["milestones"]), f"{stats['badges']} badges earned")])
+    float_ = lambda cls, name, art: f'<div class="cr-float {cls}" data-char="{name}" aria-hidden="true"><div>{art}</div></div>'
+    body = (
+        wc.character_defs() +
+        '<div class="cr" data-cr><canvas class="cr-fx" aria-hidden="true"></canvas>'
+        '<div class="cr-gate" data-cr-gate role="dialog" aria-modal="true" aria-label="Creator page introduction"><div class="cr-gate-in">'
+        '<div class="cr-sigil" aria-hidden="true"><i class="r2"></i><i class="r1"></i><i class="core"></i></div>'
+        f'<div class="eyebrow">{q(c["project"])}</div><h2 class="cr-gate-title">The Creator</h2>'
+        '<button type="button" class="cr-enter" data-cr-enter>Awaken the Phoenix</button>'
+        '<button type="button" class="cr-skip" data-cr-skip>Skip the introduction</button></div></div>'
+        f'<div class="phx-fly" data-phx-fly aria-hidden="true">{wc.phoenix("flying")}</div>'
+        '<div class="cr-content">'
+        '<section class="cr-hero"><div class="cr-perch" data-cr-perch><div class="cr-perched" aria-hidden="true">' + wc.phoenix("perched") + '</div></div>'
+        '<div class="eyebrow">About the Creator</div>'
+        f'<h1 class="name" id="creator-name" tabindex="-1">{q(c["name"])}</h1>'
+        f'<a class="handle" href="{tg_url}" target="_blank" rel="noopener" aria-label="Open @{q(c["telegram_username"])} on Telegram">@{q(c["telegram_username"])}</a>'
+        f'<p class="cr-lead">{q(c["project"])} is a study challenge built on a simple belief: lasting progress comes from showing up every day, not from rare bursts of effort.</p>'
+        '<i class="cr-cue" aria-hidden="true"></i></section>'
+        '<section class="cr-sec"><div class="cr-belief reveal">'
+        '<p>Each day, participants set a target, study with focus and report honestly. An admin reviews every report before it counts, so every number on this site is earned rather than claimed.</p></div>'
+        f'<div class="cr-pillars">{pillars}</div>{float_("f-owl", "owl", wc.owl())}</section>'
+        f'<section class="cr-sec"><div class="head reveal"><div class="eyebrow">The project</div><h2 class="h2">What {q(c["project"])} is made of</h2></div>'
+        f'<div class="cr-cards">{cards}</div>{float_("f-fox", "fox", wc.fox())}</section>'
+        f'<section class="cr-sec"><div class="head reveal"><div class="eyebrow">So far</div><h2 class="h2">By the numbers</h2></div>{numbers}'
+        '<p class="muted small reveal" style="margin-top:14px">Live figures from this site: only admin-verified records are counted.</p>'
+        f'{float_("f-phx", "phoenix", wc.phoenix("perched"))}</section>'
+        '<section class="cr-sec"><div class="cr-contact reveal">' + doctor("welcome", 104) +
+        f'<p>Questions, feedback or ideas? Message <a class="accent" href="{tg_url}" target="_blank" rel="noopener">@{q(c["telegram_username"])}</a> on Telegram.</p>'
+        '<button type="button" class="btn ghost cr-replay" data-cr-replay>Replay the Phoenix</button></div></section>'
+        '</div></div>')
+    return ctx.page("About the Creator", body, "about",
+                    head_extra='<link rel="stylesheet" href="/static/creator.css?v=' + asset_version() + '">',
+                    foot_extra='<script src="/static/creator.js?v=' + asset_version() + '" defer></script>')
 
 
 def page_settings(ctx):
@@ -470,12 +581,215 @@ def page_settings(ctx):
         return f'<div class="seg" data-setting="{key}">' + "".join(f'<button type="button" data-value="{v}" aria-pressed="false">{t}</button>' for v, t in options) + "</div>"
     gallery = "".join(f'<figure>{doctor(k, 84)}<figcaption>{k}</figcaption></figure>' for k in DOCTOR_STATES)
     body = (page_head("Settings", "Make it yours", "Preferences are saved in this browser only.")
-            + '<div class="card reveal"><div class="setting"><div><b>Theme</b><div class="muted">Light is the default.</div></div>' + seg("theme", [("light", "Light"), ("dark", "Dark"), ("system", "System")]) + "</div>"
-            '<div class="setting"><div><b>Opening scene</b><div class="muted">The Study Sanctuary desk-lamp introduction.</div></div>' + seg("intro", [("first", "First visit"), ("always", "Every visit"), ("never", "Never")]) + "</div>"
+            + '<div class="card reveal"><div class="setting"><div><b>Opening scene</b><div class="muted">The Study Sanctuary desk-lamp introduction.</div></div>' + seg("intro", [("first", "First visit"), ("always", "Every visit"), ("never", "Never")]) + "</div>"
             '<div class="setting"><div><b>Animations</b><div class="muted">Reduce motion across the site.</div></div>' + seg("motion", [("system", "Follow device"), ("reduce", "Reduce")]) + "</div>"
             '<div class="setting"><div><b>Replay the introduction</b><div class="muted">Watch the desk-lamp scene again.</div></div><button type="button" class="btn ghost" id="replay-intro">Replay intro</button></div></div>'
             f'<section class="section"><div class="head"><h2 class="h2">Meet Dr. Arc</h2></div><p class="muted" style="margin-bottom:16px">The study assistant shows where things stand. It never gives medical advice.</p><div class="gallery reveal">{gallery}</div></section>')
     return ctx.page("Settings", body, "settings")
+
+
+# ------------------------------------------------------------------ achievements (Phase 2)
+def _fmt_date(iso, with_year=False):
+    d = date.fromisoformat(iso)
+    return f"{d.day} {d:%b %Y}" if with_year else f"{d.day} {d:%b}"
+
+
+# ------------------------------------------------------------------ daily target checklists (Phase 2.5)
+_CHECK = ('<svg class="ck-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+          'stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg>')
+_OPEN = ('<svg class="ck-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">'
+         '<circle cx="12" cy="12" r="9"/></svg>')
+
+
+def _ring(pct, size=64):
+    return (f'<svg class="ring" viewBox="0 0 36 36" width="{size}" height="{size}" role="img" aria-label="{pct} percent complete">'
+            f'<circle class="ring-bg" cx="18" cy="18" r="15.9155" pathLength="100"/>'
+            f'<circle class="ring-fg" cx="18" cy="18" r="15.9155" pathLength="100" stroke-dasharray="{pct} 100"/>'
+            f'<text x="18" y="21.2" text-anchor="middle" class="ring-t">{pct}%</text></svg>')
+
+
+def _image_link(view):
+    m = view["media"]
+    if m is None or not m["data"]:
+        return ""
+    return (f'<a class="ck-img" href="/media/{q(m["token"])}.jpg" target="_blank" rel="noopener"><img src="/media/{q(m["token"])}.jpg" loading="lazy" '
+            f'width="{int(m["width"])}" height="{int(m["height"])}" alt="Target image"></a>')
+
+
+def checklist_card(view, title, interactive=True):
+    """One day's checklist: progress ring, filter chips, tasks, optional image. Works without JavaScript (the chips are an enhancement)."""
+    items = "".join(
+        f'<li class="ck {"done" if i["done"] else "todo"}" data-state="{"done" if i["done"] else "todo"}">{_CHECK if i["done"] else _OPEN}<span>{q(i["text"])}</span></li>'
+        for i in view["items"])
+    done, total = view["done"], view["total"]
+    chips = (f'<div class="ck-filter" role="group" aria-label="Filter tasks" hidden><button type="button" class="on" data-f="all">All {total}</button>'
+             f'<button type="button" data-f="todo">Pending {total - done}</button><button type="button" data-f="done">Done {done}</button></div>') if interactive and total else ""
+    late = '<span class="chip">Set after the deadline</span>' if view["late"] else ""
+    body = (f'<ul class="ck-list">{items}</ul>' if total else '<p class="muted small">Picture only: no tasks were listed.</p>')
+    return (f'<div class="card ck-card reveal" data-ck><div class="ck-head">{_ring(view["pct"])}<div class="grow"><div class="eyebrow">{q(title)}</div>'
+            f'<h3 class="h2" style="margin:2px 0 4px">{done} of {total} tasks done</h3><div class="muted small">{total - done} pending {late}</div></div></div>'
+            f'{chips}{body}{_image_link(view)}</div>')
+
+
+def targets_section(ctx, s):
+    """Today's (and tomorrow's) checklist + the history of earlier days, including old-style planned targets. Read-only: ticking happens in Telegram."""
+    conn, sid, pid = ctx.conn, ctx.session["id"], s.participant_id
+    cards = ""
+    for d in targets.open_dates(ctx.session, datetime.combine(ctx.today, datetime.min.time(), tzinfo=config.TZ)):
+        v = targets.get_view(conn, pid, sid, d)
+        if v is not None:
+            cards += checklist_card(v, "Today" if d == ctx.today else "Tomorrow", interactive=True)
+    if not cards:
+        cards = ('<div class="card soft reveal"><b>No targets set for today yet.</b><div class="muted small">Participants create their checklist in the bot with /target '
+                 'and tick tasks off with /mytargets.</div></div>')
+    past = [h for h in targets.history(conn, pid, sid, limit=40) if h["date"] < ctx.today][:14]
+    hist = ""
+    for h in past:
+        v, old = h["checklist"], h["legacy"]
+        if v is not None:
+            tail = f"{v['done']}/{v['total']} · {v['pct']}%" if v["total"] else "picture only"
+            hist += (f'<details class="card ck-hist"><summary><span>{h["date"].day} {h["date"]:%b}, {h["date"]:%a}</span><span class="muted">{q(tail)}</span></summary>'
+                     f'{checklist_card(v, h["date"].strftime("%A"), interactive=False)}</details>')
+        elif old is not None:
+            bits = [f"study {fmt_minutes(old['planned_minutes'])}"] + [f"{lbl} {old[k]}" for lbl, k in (("Physics", "planned_physics"), ("Chemistry", "planned_chemistry"), ("Biology", "planned_biology")) if old.get(k)]
+            hist += (f'<details class="card ck-hist"><summary><span>{h["date"].day} {h["date"]:%b}, {h["date"]:%a}</span><span class="muted">earlier plan</span></summary>'
+                     f'<p class="muted small" style="padding:0 16px 14px">{q(" · ".join(bits))}</p></details>')
+    hist = f'<h3 class="h3 muted-h" style="margin-top:22px">Earlier days</h3><div class="ck-histlist">{hist}</div>' if hist else ""
+    return f'<section class="section"><div class="head"><h2 class="h2">Daily targets</h2></div><div class="ck-grid">{cards}</div>{hist}</section>'
+
+
+def achievements_section(ctx, s):
+    """Rank + progress, Streak Freezes, milestones (unlocked and locked) and permanent badges for one participant."""
+    conn, sid = ctx.conn, ctx.session["id"]
+    prog = achievements.rank_progress(ctx.ranks, s.net_points)
+    cur, nxt = prog["current"], prog["next"]
+    col = wb.color_of(cur["color"])
+    pct = 100 if nxt is None else 100 * (s.net_points - cur["min_points"]) / max(1, nxt["min_points"] - cur["min_points"])
+    nxt_line = (f'{prog["needed"]} more point{"s" if prog["needed"] != 1 else ""} to <b>{q(nxt["name"])}</b> ({nxt["min_points"]})' if nxt else "The highest rank")
+    rank_card = (f'<div class="card ach-rank reveal" style="--rk:{q(col)}">{wb.insignia(cur["key"], col, 44)}<div class="grow">'
+                 f'<div class="eyebrow">Rank this session · {prog["index"]} of {prog["total"]}</div><h3 class="h2" style="margin-top:4px">{q(cur["name"])}</h3>'
+                 f'<p class="muted small" style="margin:6px 0 12px">{q(cur["description"])}</p>{meter(pct)}<div class="muted small" style="margin-top:8px">{nxt_line}</div></div></div>')
+    every = db.get_setting(conn, "freeze_every", "7")
+    protected = "".join(f'<li>{_fmt_date(d.isoformat())}</li>' for d in s.freezes_used)
+    freeze_card = (f'<div class="card ach-freeze reveal"><div class="eyebrow">{wb.ICE} Streak Freezes</div>'
+                   f'<h3 class="h2" style="margin-top:4px">{s.freeze_stock} available</h3>'
+                   f'<p class="muted small" style="margin:6px 0">{len(s.freezes_earned)} earned · {len(s.freezes_used)} used. '
+                   + (f'One is earned for every {q(every)} eligible days in a row; ' if every != "0" else "")
+                   + 'a freeze saves the streak for one missed day. It never turns the day green and never removes its penalty, and it cannot cover two days in a row.</p>'
+                   + (f'<div class="muted small">Protected days</div><ul class="plain-list">{protected}</ul>' if protected else "") + "</div>")
+    awards = {(a["milestone_key"], a["session_id"]): a for a in achievements.awards_for(conn, s.participant_id, sid)}
+    tiles = {"session": "", "lifetime": ""}
+    for d in achievements.list_defs(conn, only_active=True):
+        got = awards.get((d["key"], sid if d["scope"] == "session" else 0))
+        label = q(d["title"])
+        if got:
+            extra = f'+{got["points"]} pts · ' if d["scope"] == "session" else ""
+            tiles[d["scope"]] += f'<div class="ms on"><b>{label}</b><div class="small">{extra}{_fmt_date(got["unlocked_on"], True)}</div></div>'
+        else:
+            extra = f'+{d["bonus_points"]} pts' if d["scope"] == "session" else "badge"
+            tiles[d["scope"]] += f'<div class="ms"><b>{label}</b><div class="small">Locked · {extra}</div></div>'
+    off = "" if achievements.milestones_enabled(conn) else '<p class="muted small">Milestones are not switched on yet.</p>'
+    ms = (f'<section class="section"><div class="head"><h2 class="h2">Milestones</h2></div>{off}<h3 class="h3 muted-h">This session (bonus points, reset every session)</h3>'
+          f'<div class="ms-grid reveal">{tiles["session"]}</div><h3 class="h3 muted-h" style="margin-top:20px">Lifetime (permanent)</h3><div class="ms-grid reveal">{tiles["lifetime"]}</div></section>')
+    badges = ctx.badges.get(s.participant_id, [])
+    bsec = (f'<section class="section"><div class="head"><h2 class="h2">Badges</h2></div><div class="bgrid reveal">{"".join(wb.badge_card(b) for b in badges)}</div></section>'
+            if badges else "")
+    try:
+        lock = getattr(conn, "tx_lock", None)
+        with (lock if lock is not None else contextlib.nullcontext()):
+            mins, best = achievements.lifetime_overview(conn, ctx.session, s, ctx.today)
+        life = f'<p class="muted small" style="margin-top:14px">Lifetime: {fmt_minutes(mins)} verified study · best streak {best} days. Lifetime totals never reset.</p>'
+    except Exception:  # noqa: BLE001 - a side statistic must never break the page
+        log.exception("lifetime overview failed")
+        life = ""
+    return (f'<section class="section"><div class="head"><h2 class="h2">Rank &amp; streak protection</h2></div><div class="ach-grid">{rank_card}{freeze_card}</div>{life}</section>{ms}{bsec}')
+
+
+def session_status(sess, today):
+    start, end = reports.session_range(sess)
+    if sess["is_active"]:
+        return "Active"
+    if end < today:
+        return "Completed"
+    return "Upcoming" if start > today else "Running"
+
+
+def page_ranks(ctx):
+    mine = None
+    cards = ""
+    for r in ctx.ranks:
+        col = wb.color_of(r["color"])
+        cards += (f'<div class="card rank-card reveal" style="--rk:{q(col)}">{wb.insignia(r["key"], col, 40)}<div><h3 class="h2">{q(r["name"])}</h3>'
+                  f'<div class="num">{r["min_points"]}+ points</div><p class="muted small">{q(r["description"])}</p></div></div>')
+    head = page_head("Ranks", "The rank ladder", "Your rank comes from your points in the current session only. Everyone starts again as an Initiate in each new session.")
+    note = '<p class="muted small" style="margin-top:16px">Ranks restart each session. Badges and lifetime milestones are permanent and never reset.</p>'
+    return ctx.page("Ranks", f'{head}<div class="rank-ladder stagger">{cards}</div>{note}', "ranks")
+
+
+def page_sessions(ctx):
+    rows = ctx.conn.execute(
+        "SELECT s.*, (SELECT COUNT(*) FROM session_members m WHERE m.session_id=s.id) AS n, f.finalized_at FROM sessions s "
+        "LEFT JOIN session_finalized f ON f.session_id=s.id ORDER BY s.session_number DESC, s.id DESC").fetchall()
+    cards = ""
+    for s in rows:
+        status = session_status(s, ctx.today)
+        champs = [r["display_name"] for r in ctx.conn.execute(
+            "SELECT p.display_name FROM session_results r JOIN participants p ON p.id=r.participant_id WHERE r.session_id=? AND r.final_rank=1 "
+            "ORDER BY p.display_name COLLATE NOCASE", (s["id"],))]
+        champ = (f'<div class="small">★ Champion: <b>{q(", ".join(champs))}</b></div>' if champs else
+                 f'<div class="small muted">{"Final results are stored permanently" if s["finalized_at"] else ("In progress" if status in ("Active", "Running") else "Results not finalised")}</div>')
+        cards += (f'<a class="card session-card reveal" href="/session?s={s["id"]}"><div class="between"><div class="eyebrow">Session {int(s["session_number"]):02d}</div>'
+                  f'<span class="chip {q(status.lower())}">{status}</span></div><h3 class="h2" style="margin:6px 0">{q(s["name"])}</h3>'
+                  f'<div class="muted small">{human_range(s)} · {s["n"]} participant{"s" if s["n"] != 1 else ""}</div>{champ}</a>')
+    head = page_head("Archive", "Sessions", "Every challenge session stays here permanently, read-only: final results, awards and badges.")
+    return ctx.page("Sessions", f'{head}<div class="grid g2 stagger">{cards}</div>', "sessions")
+
+
+def page_session(ctx):
+    sess, sid = ctx.session, ctx.session["id"]
+    status = session_status(sess, ctx.today)
+    nn = f'Session {int(sess["session_number"]):02d}'
+    fin = ctx.conn.execute("SELECT * FROM session_finalized WHERE session_id=?", (sid,)).fetchone()
+    links = "".join(f'<a class="btn ghost" href="{path}?s={sid}">{label}</a>' for path, label in (("/", "Dashboard"), ("/leaderboard", "Leaderboard"), ("/calendar", "Calendar"),
+                                                                                           ("/streaks", "Streaks"), ("/stats", "Statistics")))
+    head = page_head(nn, sess["name"], f'{human_range(sess)} · {status}')
+    body = head + f'<div class="btn-row reveal" style="margin-bottom:24px">{links}</div>'
+    if fin:
+        t = json.loads(fin["summary"] or "{}")
+        body += stats_row([stat_item("Participants", count(t.get("participants", 0))), stat_item("Study hours", count(t.get("minutes", 0) / 60, 0, "<small>h</small>")),
+                           stat_item("Approved reports", count(t.get("reports", 0))),
+                           stat_item("Days", count(t.get("green", 0)), f'{t.get("half", 0)} partial · {t.get("red", 0)} failed'),
+                           stat_item("Milestones", count(t.get("milestones", 0)), f'{t.get("badges", 0)} badges awarded')])
+        results = achievements.session_results(ctx.conn, sid)
+        ranks = {r["key"]: r for r in ctx.ranks}
+        rows = ""
+        for r in results[:10]:
+            rk = ranks.get(r["rank_key"])
+            rows += (f'<tr><td class="rank"><span class="medal m{r["final_rank"] if r["final_rank"] <= 3 else 0}">{r["final_rank"]}</span></td>'
+                     f'<td class="name"><a href="/participant/{r["participant_id"]}?s={sid}">{q(r["display_name"])}</a>{wb.rank_chip(rk, True) if rk else ""}</td>'
+                     f'<td class="r num"><b>{r["net_points"]}</b></td><td class="r num">{fmt_hours(r["verified_minutes"])}</td><td class="r num">{r["longest_streak"]}</td></tr>')
+        body += ('<section class="section"><div class="head"><h2 class="h2">Final leaderboard</h2></div>' + (
+            '<div class="card pad-0 reveal"><table class="board"><thead><tr><th>#</th><th>Participant</th><th class="r">Points</th><th class="r">Hours</th><th class="r">Best streak</th></tr></thead>'
+            f'<tbody>{rows}</tbody></table></div>' if rows else empty_state("No results", "Nobody was ranked in this session.")) + "</section>")
+        awards = ctx.conn.execute("SELECT b.*, p.display_name, s.session_number FROM badges b JOIN participants p ON p.id=b.participant_id "
+                                  "JOIN sessions s ON s.id=b.session_id WHERE b.session_id=? ORDER BY b.id", (sid,)).fetchall()
+        order = {k: i for i, k in enumerate(achievements.BADGE_PRESTIGE)}
+        awards = sorted(awards, key=lambda b: (order.get(b["badge_key"], 99), b["display_name"].lower()))
+        cards = "".join(f'<div class="bcard k-{q(b["badge_key"])}"><span class="bsym">{wb.badge_icon(b["badge_key"], 24)}</span>'
+                        f'<div><b>{q(b["title"])}</b><div class="small"><a href="/participant/{b["participant_id"]}?s={sid}">{q(b["display_name"])}</a> · <span class="muted">{q(b["detail"] or "")}</span></div></div></div>'
+                        for b in awards)
+        body += ('<section class="section"><div class="head"><h2 class="h2">Session achievements</h2></div>'
+                 + (f'<div class="bgrid reveal">{cards}</div>' if cards else empty_state("No badges", "No badge was earned in this session.")) + "</section>")
+    else:
+        ranked = leaderboard.rank(ctx.summaries, "net")[:10]
+        label = "Live standings" if status in ("Active", "Running") else "Standings (final results are not stored yet)"
+        rows = "".join(f'<tr><td class="rank"><span class="medal m{r if r <= 3 else 0}">{r}</span></td><td class="name">{name_cell(ctx, s)}</td>'
+                       f'<td class="r num"><b>{s.net_points}</b></td><td class="r num">{fmt_hours(s.verified_minutes)}</td><td class="r num">{s.longest_streak}</td></tr>' for r, s in ranked)
+        body += (f'<section class="section"><div class="head"><h2 class="h2">{label}</h2></div>' + (
+            '<div class="card pad-0 reveal"><table class="board"><thead><tr><th>#</th><th>Participant</th><th class="r">Points</th><th class="r">Hours</th><th class="r">Best streak</th></tr></thead>'
+            f'<tbody>{rows}</tbody></table></div>' if rows else empty_state("Nothing here yet", "Results appear once participants have approved reports.")) + "</section>")
+    return ctx.page(f"{nn} archive", body, "sessions")
+
 
 
 def error_page(ctx, status, title, text):
@@ -528,7 +842,7 @@ def page_admin(ctx):
     unreachable = c.execute("SELECT DISTINCT p.display_name FROM reminders_sent r JOIN participants p ON p.id=r.participant_id WHERE r.status='blocked' ORDER BY 1").fetchall()
     top = stats_row([stat_item("Pending approval", count(len(pend)), "approve in Telegram with /admin"), stat_item("Participants", count(sum(1 for s in sm if s.active))),
                      stat_item("Inactive or removed", count(sum(1 for s in sm if not s.active))), stat_item("Unreachable in Telegram", count(len(unreachable)), "have not pressed Start")])
-    subnav = '<nav class="subnav" aria-label="Admin sections">' + "".join(f'<a href="#{a}">{t}</a>' for a, t in (("pending", "Pending"), ("penalties", "Penalties"), ("people", "Participants"), ("activity", "Activity"), ("storage", "Storage"))) + "</nav>"
+    subnav = '<nav class="subnav" aria-label="Admin sections">' + "".join(f'<a href="#{a}">{t}</a>' for a, t in (("pending", "Pending"), ("penalties", "Penalties"), ("adjustments", "Adjustments"), ("people", "Participants"), ("activity", "Activity"), ("storage", "Storage"))) + "</nav>"
     actions = (f'<div class="btn-row" style="margin:0 0 8px"><a class="btn" href="/admin/export.xlsx?s={sid}" data-confirm="The export contains participant names and all verified records. Download it?" '
                'data-confirm-title="Download the XLSX export?" data-confirm-label="Download">Download XLSX export</a>'
                '<form method="post" action="/admin/logout" data-noload><button class="btn ghost" type="submit" data-confirm="You will need the password to come back." data-confirm-title="Log out of admin?" data-confirm-label="Log out">Log out</button></form></div>')
@@ -541,6 +855,11 @@ def page_admin(ctx):
     pen_html = ('<div class="card pad-0 scroll-x"><table class="tbl"><thead><tr><th>#</th><th>Participant</th><th>Date</th><th>Type</th><th class="r">Amount</th><th>Status</th><th>Reason</th></tr></thead><tbody>'
                 + "".join(f'<tr><td>{p["id"]}</td><td>{q(p["display_name"])}</td><td>{p["penalty_date"]}</td><td>{q(p["kind"])}</td><td class="r num">−{p["amount"]}</td><td>{q(p["status"])}</td><td>{q(p["reason"])}</td></tr>' for p in pen)
                 + "</tbody></table></div>") if pen else '<div class="card soft muted">No penalties recorded.</div>'
+    adjs = adjustments.list_adjustments(c, sid, limit=25)
+    adj_html = ('<div class="card pad-0 scroll-x"><table class="tbl"><thead><tr><th>#</th><th>Participant</th><th class="r">Amount</th><th>Reason</th><th>Admin ID</th><th>When (IST)</th><th>Status</th></tr></thead><tbody>'
+                + "".join(f'<tr><td>{a["id"]}</td><td>{q(a["display_name"])}</td><td class="r num">{a["amount"]:+d}</td><td>{q(a["reason"])}</td><td>{a["admin_id"]}</td>'
+                          f'<td>{q(a["created_at"][5:16].replace("T", " "))}</td><td>{q(a["status"])}{(" · " + q(a["reversal_reason"])) if a["status"] != "active" else ""}</td></tr>' for a in adjs)
+                + "</tbody></table></div>") if adjs else '<div class="card soft muted">No manual point adjustments.</div>'
     mem = ('<div class="card pad-0 scroll-x"><table class="tbl"><thead><tr><th>ID</th><th>Name</th><th>Type</th><th>Telegram</th><th>State</th></tr></thead><tbody>' + "".join(
         f'<tr><td>{m["id"]}</td><td>{q(m["display_name"])}</td><td>{"School" if m["school_type"] == "school" else "Dummy"}</td><td>{"linked" if m["telegram_user_id"] else "admin-managed"}</td>'
         f'<td>{"active" if m["is_active"] and m["member_active"] else "inactive"}</td></tr>' for m in db_members(c, sid)) + "</tbody></table></div>")
@@ -566,7 +885,7 @@ def page_admin(ctx):
     def sec(i, t, inner):
         return f'<section class="section" id="{i}"><div class="head"><h2 class="h2">{t}</h2></div>{inner}</section>'
     body = (page_head("Admin", "Control room", "A read-only view of the live database.", "pending" if pend else "approved") + warns + top + subnav + actions
-            + sec("pending", "Pending approval", pending_html) + sec("penalties", "Penalty ledger", pen_html) + sec("people", "Participants", mem + unreach)
+            + sec("pending", "Pending approval", pending_html) + sec("penalties", "Penalty ledger", pen_html) + sec("adjustments", "Manual point adjustments (separate from penalties)", adj_html) + sec("people", "Participants", mem + unreach)
             + sec("activity", "Recent admin activity", act_html) + sec("storage", "Storage", storage))
     return ctx.page("Admin", body, "admin")
 
@@ -610,6 +929,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if not head_only:
             self.wfile.write(data)
+
+    def _media(self, cfg, token, head_only):
+        """Serve one stored target picture. Unknown/hidden/replaced pictures are a plain 404; the response can never run as a page."""
+        conn = None
+        try:
+            conn = open_ro(cfg.db_path)
+            row = media.get_by_token(conn, token)
+            visible = row is not None and row["data"] and conn.execute("SELECT 1 FROM target_lists WHERE media_id=? AND hidden=0", (row["id"],)).fetchone()
+            if not visible:
+                return self._send(404, "Not found", "text/plain", head_only=head_only)
+            return self._send(200, media.decode(row), row["mime"], head_only=head_only, cache="public, max-age=3600",
+                              headers=(("Content-Disposition", "inline; filename=target.jpg"), ("Cross-Origin-Resource-Policy", "same-origin")))
+        except (dbconn.DatabaseUnavailable, sqlite3.Error):
+            return self._send(503, "Temporarily unavailable", "text/plain", head_only=head_only)
+        finally:
+            if conn is not None and not db.is_remote():  # on Turso the connection is the shared one: never close it
+                conn.close()
 
     def _secure(self):
         return self.headers.get("X-Forwarded-Proto", "") == "https"
@@ -661,6 +997,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(204, "", "image/x-icon", head_only=head_only)
             if path.startswith("/static/"):
                 return self._static(path[8:], head_only)
+            if path.startswith("/media/") and path.endswith(".jpg"):
+                return self._media(cfg, path[7:-4], head_only)
             ctx = Ctx(cfg, query)
             try:
                 if ctx.session is None:
@@ -679,6 +1017,12 @@ class Handler(BaseHTTPRequestHandler):
                     html = page_calendar(ctx, num("p"))
                 elif path == "/participants":
                     html = page_participants(ctx)
+                elif path == "/sessions":
+                    html = page_sessions(ctx)
+                elif path == "/session":
+                    html = page_session(ctx)
+                elif path == "/ranks":
+                    html = page_ranks(ctx)
                 elif path == "/about":
                     html = page_about(ctx)
                 elif path == "/settings":

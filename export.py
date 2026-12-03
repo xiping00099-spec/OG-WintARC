@@ -13,10 +13,10 @@ import reports
 import scoring
 
 HEAD_FILL = PatternFill("solid", fgColor="1A1A1A")
-HEAD_FONT = Font(bold=True, color="8CEB37")
+HEAD_FONT = Font(bold=True, color="D9B45A")
 TOTAL_FONT = Font(bold=True)
 STATUS_FILLS = {
-    scoring.GREEN: "8CEB37", scoring.HALF: "D4F0A0", scoring.RED: "EB3232", scoring.PENDING: "FFB020",
+    scoring.GREEN: "34D399", scoring.HALF: "A7F0D2", scoring.RED: "EB3232", scoring.PENDING: "FFB020",
     scoring.HEALTH: "40AAF5", scoring.EMPTY: "EEEEEE",
 }
 
@@ -126,23 +126,44 @@ def build_workbook(conn, session, generated_at, today=None) -> bytes:
              p["reversal_reason"]) for p in pen],
            {"Participant": 26, "Reason": 40, "Created": 24, "Reversed at": 24, "Reversal reason": 30}, date_cols=(3,))
 
+    # Personal target checklists (one row per task; an image-only day gets one row without a task). Old-style plans stay in "Daily Targets".
+    rows = conn.execute("""SELECT l.target_date, p.display_name, l.is_late, l.hidden, l.media_id, i.position, i.text, i.done, i.done_at FROM target_lists l
+                           JOIN participants p ON p.id=l.participant_id LEFT JOIN target_items i ON i.list_id=l.id
+                           WHERE l.session_id=? ORDER BY l.target_date, p.display_name COLLATE NOCASE, i.position""", (sid,)).fetchall()
+    _sheet(wb, "Target Checklists", ["Date", "Participant", "#", "Task", "Done", "Done at", "Set late", "Has image", "Hidden by admin"],
+           [(_d(r["target_date"]), r["display_name"], r["position"], r["text"], "yes" if r["done"] else ("no" if r["text"] else ""), r["done_at"],
+             "yes" if r["is_late"] else "", "yes" if r["media_id"] else "", "yes" if r["hidden"] else "") for r in rows],
+           {"Participant": 26, "Task": 50, "Done at": 24})
+
+    # Admin point adjustments (all of them, reversed ones included, so the history is complete) and report date corrections
+    rows = conn.execute("""SELECT a.*, p.display_name FROM point_adjustments a JOIN participants p ON p.id=a.participant_id
+                           WHERE a.session_id=? ORDER BY a.id""", (sid,)).fetchall()
+    _sheet(wb, "Point Adjustments", ["#", "Participant", "Amount", "Reason", "Admin ID", "Effective date", "Recorded", "Status", "Reversed by", "Reversed at", "Reversal reason"],
+           [(a["id"], a["display_name"], a["amount"], a["reason"], a["admin_id"], _d(a["effective_date"]), a["created_at"], a["status"], a["reversed_by"],
+             a["reversed_at"], a["reversal_reason"]) for a in rows], {"Participant": 26, "Reason": 40, "Recorded": 24, "Reversed at": 24, "Reversal reason": 30})
+    rows = conn.execute("""SELECT c.*, p.display_name FROM report_date_changes c JOIN participants p ON p.id=c.participant_id
+                           WHERE c.session_id=? ORDER BY c.id""", (sid,)).fetchall()
+    _sheet(wb, "Report Date Changes", ["#", "Participant", "Report ID", "Old date", "New date", "Admin ID", "Reason", "Original submission", "Changed at"],
+           [(c["id"], c["display_name"], c["report_id"], _d(c["old_date"]), _d(c["new_date"]), c["admin_id"], c["reason"], c["original_submitted_at"], c["changed_at"])
+            for c in rows], {"Participant": 26, "Reason": 40, "Original submission": 26, "Changed at": 24})
+
     # Summary: study hours, gross, penalties, net, streaks (+ totals via formulas over ACTIVE rows)
     ordered = [s for _, s in ranked] + [s for s in summaries if not s.active]
-    headers = ["Rank", "Participant", "Active", "Verified hours", "Gross points", "Penalty deductions", "Net points",
+    headers = ["Rank", "Participant", "Active", "Verified hours", "Gross points", "Penalty deductions", "Milestone bonus", "Admin adjustments", "Net points",
                "Current streak", "Longest streak", "Full-green days", "Partial days", "Unsuccessful days", "Health days",
                "Pending reports", "Missing reports", "Avg study (h/day)", "Physics Q", "Chemistry Q", "Biology Q",
                "Exercises done", "Exercise days"]
     rows = [(rank_of.get(s.participant_id, ""), s.name, "Yes" if s.active else "No", round(s.verified_minutes / 60, 2),
-             s.gross_points, s.penalty_total, s.net_points, s.current_streak, s.longest_streak, s.success_days,
+             s.gross_points, s.penalty_total, s.bonus_points, s.adjustment_total, s.net_points, s.current_streak, s.longest_streak, s.success_days,
              s.partial_days, s.unsuccessful_days, s.health_days, s.pending_reports, s.missing_reports,
              round(s.avg_minutes / 60, 2), s.physics_total, s.chemistry_total, s.biology_total, s.exercise_total,
              s.exercise_days) for s in ordered]
-    ws = _sheet(wb, "Summary", headers, rows, {"Participant": 26}, num_fmt={4: "0.00", 16: "0.00"})
+    ws = _sheet(wb, "Summary", headers, rows, {"Participant": 26}, num_fmt={4: "0.00", 18: "0.00"})
     if rows:
         n = len(rows) + 1
         tr = n + 1
         ws.cell(tr, 2, "TOTAL (active participants)").font = TOTAL_FONT
-        for col in (4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21):
+        for col in (4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23):
             L = get_column_letter(col)
             c = ws.cell(tr, col, f'=SUMIF($C$2:$C${n},"Yes",{L}2:{L}{n})')
             c.font = TOTAL_FONT

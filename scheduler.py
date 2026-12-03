@@ -11,14 +11,18 @@ import asyncio
 import hashlib
 import logging
 from pathlib import Path
-from datetime import datetime, time as dtime, timedelta
+from datetime import date, datetime, time as dtime, timedelta
 
 import config
 import database as db
 import dbconn
+import achievements
+import deadlines
+import targets as checklists
 import participants as ppl
 import reports
 import tg
+from utils import esc
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
 log = logging.getLogger(__name__)
@@ -74,8 +78,8 @@ async def run_due(conn, bot, admin_ids, now=None):
             for m in members:
                 text = None
                 if kind == "morning":
-                    if now <= reports.target_deadline(session, today) and reports.get_target(conn, m["id"], sid, today) is None:
-                        text = f"🎯 Good morning! Set today's targets before {session['target_deadline']} IST: /target"
+                    if now <= reports.target_deadline(session, today) and not checklists.has_any_target(conn, m["id"], sid, today):
+                        text = f"🎯 Good morning! Set today's targets before {session['target_deadline']} IST: /target (a list of tasks and/or a picture)"
                 elif kind == "evening":
                     if reports.get_report(conn, m["id"], sid, today) is None:
                         text = "📝 Evening check-in: you haven't submitted today's report yet. Send /report"
@@ -90,12 +94,142 @@ async def run_due(conn, bot, admin_ids, now=None):
     return result
 
 
+DEADLINE_REMINDER = ("🔔 <b>REMINDER — WINTER ARC</b>\n\nOnly 30 minutes remain to submit yesterday's daily report.\n\n"
+                     "The submission deadline is {deadline} IST.\n\nReports not submitted before the deadline will automatically receive "
+                     "a RED mark and a penalty of −{amount} points.\n\nSubmit your report before the deadline: /report")
+
+
+async def run_deadline_jobs(conn, bot, admin_ids, now=None):
+    """
+    Report-deadline work, safe to call every minute and after any restart/sleep:
+      1. penalise missed reports whose deadline has passed (catch-up, persistent progress, idempotent)
+      2. send the 09:30 reminder to participants still missing yesterday's report (only while the deadline is ahead)
+    Returns {"penalised": n, "reminded": n} (used by tests).
+    """
+    now = now or config.now()
+    session = db.get_active_session(conn)
+    result = {"penalised": 0, "reminded": 0}
+    if session is None:
+        return result
+    sid = session["id"]
+    amount = session["penalty_wasted"]
+    newly = deadlines.process_missed_reports(conn, session, now)
+    by_date = {}
+    for n in newly:
+        by_date.setdefault(n["date"], []).append(n)
+        result["penalised"] += 1
+        if n["telegram_user_id"]:
+            await _send_once(conn, bot, f"autored:{sid}:{n['participant_id']}:{n['date']}", n["participant_id"], n["telegram_user_id"],
+                             f"🟥 No report was submitted for {n['date'].strftime('%d %b')} before the deadline, so the day was marked "
+                             f"<b>RED</b> with a penalty of <b>−{amount}</b>. If this is a mistake, contact an admin.")
+    for d, items in sorted(by_date.items()):
+        names = ", ".join(x["name"] for x in items[:25]) + (f" … (+{len(items) - 25} more)" if len(items) > 25 else "")
+        for aid in sorted(admin_ids):
+            await _send_once(conn, bot, f"autored-admin:{sid}:{d}:{aid}", None, aid,
+                             f"🟥 <b>Automatic RED — {d.strftime('%d %b')}</b>\n{len(items)} participant(s) missed the report deadline "
+                             f"(−{amount} each): {names}\nWrong? Use /admin to correct it; every correction is audited.")
+    if db.get_setting(conn, "rem_deadline_enabled", "1") == "1" and due(now, db.get_setting(conn, "rem_deadline_time", "09:30")):
+        d, targets = deadlines.reminder_targets(conn, session, now)
+        text = DEADLINE_REMINDER.format(deadline=reports.report_deadline_time(conn).strftime("%H:%M"), amount=amount)
+        for m in targets:
+            if await _send_once(conn, bot, f"deadline-rem:{d}:{sid}:{m['id']}", m["id"], m["telegram_user_id"], text) == "sent":
+                result["reminded"] += 1
+    return result
+
+
+def _achievement_fingerprint(conn, session, now):
+    """Changes whenever something that can alter streaks, hours or milestones changes (so the job is a cheap no-op otherwise)."""
+    q = lambda sql: conn.execute(sql).fetchone()[0]
+    yesterday = now.date() - timedelta(days=1)
+    return "|".join(str(x) for x in (
+        now.date(), q("SELECT COALESCE(MAX(id),0) FROM audit_log"), q("SELECT COALESCE(MAX(updated_at),'') FROM daily_reports"),
+        q("SELECT COALESCE(MAX(set_at),'') FROM day_status"), db.get_setting(conn, "milestones_enabled", "1"),
+        db.get_setting(conn, "freeze_every", "7"), int(now < reports.report_deadline(conn, yesterday))))
+
+
+def _milestone_text(awards):
+    lines = []
+    for a in awards:
+        if a["scope"] == "session":
+            lines.append(f"🏆 <b>{a['title']}</b> — +{a['points']} point{'s' if a['points'] != 1 else ''}")
+        else:
+            lines.append(f"🏅 <b>{a['title']}</b> — lifetime badge")
+    head = "<b>Milestone unlocked!</b>" if len(awards) == 1 else f"<b>{len(awards)} milestones unlocked!</b>"
+    return head + "\n" + "\n".join(lines) + "\n\nSee all of them with /achievements"
+
+
+async def run_achievement_jobs(conn, bot, admin_ids, now=None):
+    """
+    Milestones, Streak-Freeze events and session finalisation. Restart-safe: every step is idempotent and progress is persistent.
+    Returns {"milestones": n_awards_announced, "freezes": n_events_announced, "finalized": n_sessions} (used by tests).
+    """
+    now = now or config.now()
+    out = {"milestones": 0, "freezes": 0, "finalized": 0}
+    session = db.get_active_session(conn)
+    if session is not None:
+        start, end = reports.session_range(session)
+        sid = session["id"]
+        if start <= now.date():
+            fp_key, fp = f"ach_fp:{sid}", _achievement_fingerprint(conn, session, now)
+            if db.get_setting(conn, fp_key, "") != fp:
+                summaries = reports.build_summaries(conn, session, now.date())
+                achievements.evaluate_session(conn, session, now.date(), summaries)
+                achievements.sync_freeze_ledger(conn, session, summaries)
+                db.set_setting(conn, fp_key, fp)
+        # announcements (one grouped message per participant; each is claimed once, so a restart never repeats it)
+        pending, by_pid = achievements.unnotified_awards(conn), {}
+        for a in pending:
+            by_pid.setdefault(a["participant_id"], []).append(a)
+        for pid, awards in by_pid.items():
+            chat = awards[0]["telegram_user_id"]
+            if chat and await _send_once(conn, bot, f"milestones:{pid}:{awards[0]['id']}-{awards[-1]['id']}", pid, chat, _milestone_text(awards)) == "sent":
+                out["milestones"] += len(awards)
+            for a in awards:
+                achievements.mark_award_notified(conn, a["id"])
+        for ev in achievements.unnotified_freeze_events(conn, sid):
+            if ev["telegram_user_id"]:
+                d = date.fromisoformat(ev["event_date"])
+                text = (f"❄️ <b>Streak Freeze earned</b>\nYou completed {db.get_setting(conn, 'freeze_every', '7')} eligible days in a row. If you miss a day, "
+                        "a freeze protects your streak automatically (it never protects your penalty or two days in a row)."
+                        if ev["event"] == "earned" else
+                        f"❄️ <b>Streak Freeze used</b> for {d.strftime('%d %b')}\nYour streak is safe. Complete the next eligible day to keep it going. "
+                        "The missed day still counts as missed: its status and penalty are unchanged.")
+                if await _send_once(conn, bot, f"freeze:{ev['id']}", ev["participant_id"], ev["telegram_user_id"], text) == "sent":
+                    out["freezes"] += 1
+            achievements.mark_freeze_notified(conn, ev["id"])
+    for s in achievements.due_for_finalization(conn, now):  # every finished session, not just the active one
+        totals = achievements.finalize_session(conn, s, now)
+        if totals is None:
+            continue
+        out["finalized"] += 1
+        rows = achievements.session_results(conn, s["id"])[:10]
+        board = "\n".join(f"{r['final_rank']}. {esc(r['display_name'])} — {r['net_points']} pts" for r in rows)
+        for aid in sorted(admin_ids):
+            await _send_once(conn, bot, f"finalized-admin:{s['id']}:{aid}", None, aid,
+                             f"🏁 <b>{esc(reports.session_title(s))} finalised</b>\n{totals['participants']} participants · {totals['reports']} approved reports · "
+                             f"{totals['badges']} badges awarded\n\n{board}\n\nResults and badges are stored permanently (website → Sessions).")
+        for b in conn.execute("SELECT b.*, p.telegram_user_id FROM badges b JOIN participants p ON p.id=b.participant_id WHERE b.session_id=?", (s["id"],)):
+            if b["telegram_user_id"]:
+                await _send_once(conn, bot, f"badge:{b['id']}", b["participant_id"], b["telegram_user_id"],
+                                 f"🎖 <b>{esc(b['title'])}</b>\n{esc(b['detail'] or '')}\nThis badge is permanent: it stays beside your name in every future session.")
+    return out
+
+
 async def tick(context):
     """JobQueue callback. Never raises: a failing reminder must not stop the bot."""
+    conn, cfg = tg.conn_of(context), tg.cfg_of(context)
     try:
-        await run_due(tg.conn_of(context), context.bot, tg.cfg_of(context).admin_ids)
+        await run_due(conn, context.bot, cfg.admin_ids)
     except Exception:  # noqa: BLE001
         log.exception("Reminder tick failed")
+    try:
+        await run_deadline_jobs(conn, context.bot, cfg.admin_ids)
+    except Exception:  # noqa: BLE001
+        log.exception("Deadline job failed (it will retry on the next tick)")
+    try:
+        await run_achievement_jobs(conn, context.bot, cfg.admin_ids)
+    except Exception:  # noqa: BLE001
+        log.exception("Achievement job failed (it will retry on the next tick)")
 
 
 async def housekeeping(context):
@@ -143,7 +277,7 @@ async def _send_file(bot, chat_id, path, caption) -> str:
 
 
 def _counts(conn) -> dict:
-    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("participants", "daily_reports", "daily_targets", "penalties")}
+    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("participants", "daily_reports", "daily_targets", "target_lists", "penalties", "point_adjustments")}
 
 
 async def run_offsite_backup(conn, bot, cfg, now=None, force=False) -> dict:
@@ -178,7 +312,7 @@ async def run_offsite_backup(conn, bot, cfg, now=None, force=False) -> dict:
     raw.unlink(missing_ok=True)
     sha = hashlib.sha256(gz.read_bytes()).hexdigest()[:16]
     caption = (f"WINTER ARC backup · {now:%Y-%m-%d %H:%M} IST\n{counts['participants']} participants · {counts['daily_reports']} reports · "
-               f"{counts['daily_targets']} targets · {counts['penalties']} penalties\nsha256 {sha}… · restore: BACKUP-RESTORE.md")
+               f"{counts['daily_targets'] + counts['target_lists']} targets · {counts['point_adjustments']} adjustments · {counts['penalties']} penalties\nsha256 {sha}… · restore: BACKUP-RESTORE.md")
     results = {}
     for chat in targets:
         results[chat] = await _send_file(bot, chat, gz, caption)

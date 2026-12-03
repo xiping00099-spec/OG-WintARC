@@ -23,6 +23,7 @@ from datetime import date, timedelta
 GREEN, HALF, RED, EMPTY, PENDING, HEALTH = "GREEN", "HALF", "RED", "EMPTY", "PENDING", "HEALTH"
 ALL_STATUSES = (GREEN, HALF, RED, EMPTY, PENDING, HEALTH)
 OVERRIDE_STATUSES = (GREEN, HALF, RED, HEALTH, EMPTY)  # what an admin may force
+STREAK_OK = (GREEN, HALF)  # statuses that keep a streak alive (HALF counts since the Phase-1 upgrade)
 
 ROUND_FLOOR = "floor"
 ROUND_TOLERANCE = "tolerance_up"
@@ -154,16 +155,16 @@ def daterange(start: date, end: date):
 
 def compute_streaks(statuses: dict, start: date, end: date, today: date):
     """
-    Streak policy: a streak is a run of consecutive GREEN days (approved, full-green).
+    Streak policy: a streak is a run of consecutive calendar days that are GREEN or HALF (STREAK_OK).
     * Future days are ignored.
     * Today never breaks the *current* streak while it is still EMPTY or PENDING.
-    * Any other non-GREEN past day (HALF, RED, HEALTH, EMPTY, PENDING) ends the run.
+    * Any other past day (RED, HEALTH, EMPTY, PENDING) ends the run.
     Returns (current, longest).
     """
     last = min(end, today)
     longest = run = 0
     for d in daterange(start, last):
-        if statuses.get(d, EMPTY) == GREEN:
+        if statuses.get(d, EMPTY) in STREAK_OK:
             run += 1
             longest = max(longest, run)
         else:
@@ -172,7 +173,59 @@ def compute_streaks(statuses: dict, start: date, end: date, today: date):
     if d == today and statuses.get(d, EMPTY) in (EMPTY, PENDING):
         d -= timedelta(days=1)
     current = 0
-    while d >= start and statuses.get(d, EMPTY) == GREEN:
+    while d >= start and statuses.get(d, EMPTY) in STREAK_OK:
         current += 1
         d -= timedelta(days=1)
     return current, longest
+
+
+# ------------------------------------------------------------------ streak with freezes
+@dataclass
+class StreakResult:
+    current: int = 0
+    longest: int = 0
+    frozen: tuple = ()      # dates a freeze protected (the missed day is NOT turned into a green day, its penalty stays)
+    earned: tuple = ()      # dates on which a freeze was earned
+    stock: int = 0          # freezes available right now
+    reached: dict = None    # streak length -> first date it was reached (for milestone dates)
+
+
+def simulate_streaks(statuses: dict, start: date, end: date, today: date, freeze_every: int = 7, open_days=frozenset(),
+                     freeze_from: date = None) -> StreakResult:
+    """
+    Streak with Streak Freezes. One deterministic pass over the calendar, so the bot, the website and the milestones
+    can never disagree. Rules:
+    * GREEN and HALF are eligible days: the streak grows by one.
+    * A freeze is earned each time the streak reaches a multiple of `freeze_every` (0 = freezes off).
+    * A settled missed day (RED, HEALTH, or no report) breaks the streak, UNLESS a freeze is available and a streak is alive and
+      the previous day was not itself frozen: then one freeze is used, the streak is kept (the frozen day adds nothing), and the
+      day keeps its own status and penalty. A freeze never covers two days in a row; the second consecutive miss breaks the streak.
+    * Undecided days neither count nor break: today, days still inside the report deadline (`open_days`) with no report, and
+      days whose report is PENDING approval (submission and approval are separate states).
+    * HEALTH keeps its existing meaning (it breaks a streak); a freeze may protect it like any other missed day.
+    * `freeze_from`: freezes are only EARNED on or after this date (so switching the feature on never rewrites past streaks).
+    """
+    last = min(end, today)
+    run = longest = stock = 0
+    prev_frozen = False
+    frozen, earned, reached = [], [], {}
+    for d in daterange(start, last):
+        st = statuses.get(d, EMPTY)
+        if st in STREAK_OK:
+            run += 1
+            prev_frozen = False
+            longest = max(longest, run)
+            reached.setdefault(run, d)
+            if freeze_every and run % freeze_every == 0 and (freeze_from is None or d >= freeze_from):
+                stock += 1
+                earned.append(d)
+        elif st == PENDING or (st == EMPTY and (d == today or d in open_days)):
+            continue
+        elif run > 0 and stock > 0 and not prev_frozen:
+            stock -= 1
+            frozen.append(d)
+            prev_frozen = True
+        else:
+            run = 0
+            prev_frozen = False
+    return StreakResult(run, longest, tuple(frozen), tuple(earned), stock, reached)
