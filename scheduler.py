@@ -17,11 +17,14 @@ import config
 import database as db
 import dbconn
 import achievements
+import announcements
 import deadlines
+import integrity
 import targets as checklists
 import participants as ppl
 import reports
 import tg
+import webauth
 from utils import esc
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
@@ -215,6 +218,41 @@ async def run_achievement_jobs(conn, bot, admin_ids, now=None):
     return out
 
 
+async def run_integrity_job(conn, bot, cfg, now=None) -> dict:
+    """Run all health checks, store the result, and tell admins ONLY when the set of problems changes (never the same alert twice)."""
+    now = now or config.now()
+    checks, new_counts = integrity.run_checks(conn, cfg, now=now)
+    status = integrity.overall(checks)
+    # a data-loss warning must not silently become the new normal: the baseline only moves when nothing was lost
+    integrity.record_run(conn, checks, new_counts if all(c["status"] == "ok" for c in checks if c["key"] == "data_loss") else None, now)
+    sig = integrity.problem_signature(checks)
+    alerted = False
+    if sig and sig != db.get_setting(conn, "integrity_alerted", ""):
+        lines = "\n".join(f"{'🔴' if c['status'] == 'fail' else '🟡'} <b>{esc(c['label'])}</b>: {esc(c['detail'])}" for c in checks if c["status"] != "ok")
+        for aid in sorted(cfg.admin_ids):
+            await _send_once(conn, bot, f"integrity:{hashlib.sha256(sig.encode()).hexdigest()[:10]}:{now:%Y%m%d}:{aid}", None, aid, f"🩺 <b>Health check: {status.upper()}</b>\n{lines}\n\nDetails: /health")
+        alerted = True
+    if sig != db.get_setting(conn, "integrity_alerted", ""):
+        with db.transaction(conn):
+            db.set_setting(conn, "integrity_alerted", sig)    # also clears the memory when everything is healthy again
+    return {"status": status, "alerted": alerted}
+
+
+async def integrity_job(context):
+    try:
+        await run_integrity_job(tg.conn_of(context), context.bot, tg.cfg_of(context))
+    except Exception:  # noqa: BLE001
+        log.exception("Integrity job failed (it will retry)")
+
+
+async def run_announcement_jobs(conn, bot, admin_ids, now=None):
+    """Phase 3: plan what is due (idempotent) and deliver it (persistent, retried). Returns {"planned", "sent", "retry", "failed"} (used by tests)."""
+    now = now or config.now()
+    planned = announcements.plan(conn, now)
+    sent = await announcements.deliver_due(conn, bot, admin_ids, now)
+    return {"planned": planned["planned"], **sent}
+
+
 async def tick(context):
     """JobQueue callback. Never raises: a failing reminder must not stop the bot."""
     conn, cfg = tg.conn_of(context), tg.cfg_of(context)
@@ -230,11 +268,20 @@ async def tick(context):
         await run_achievement_jobs(conn, context.bot, cfg.admin_ids)
     except Exception:  # noqa: BLE001
         log.exception("Achievement job failed (it will retry on the next tick)")
+    try:
+        integrity.beat(conn)                                   # proof of life for the health monitor (one tiny write every few minutes)
+    except Exception:  # noqa: BLE001
+        log.exception("Heartbeat failed")
+    try:
+        await run_announcement_jobs(conn, context.bot, cfg.admin_ids)
+    except Exception:  # noqa: BLE001
+        log.exception("Announcement job failed (it will retry on the next tick)")
 
 
 async def housekeeping(context):
     try:
         db.purge_old_pending_actions(tg.conn_of(context))
+        webauth.purge(tg.conn_of(context))
     except Exception:  # noqa: BLE001
         log.exception("Housekeeping failed")
 
@@ -356,6 +403,7 @@ def schedule(application):
     jq.run_repeating(tick, interval=60, first=20, name="reminders")
     jq.run_repeating(housekeeping, interval=3600, first=120, name="housekeeping")
     jq.run_repeating(offsite_job, interval=600, first=90, name="offsite-backup")
+    jq.run_repeating(integrity_job, interval=6 * 3600, first=180, name="integrity")
     if not application.bot_data["cfg"].uses_turso:   # with Turso the data already lives off the server; the off-site job above covers backups
         jq.run_daily(daily_backup, time=dtime(3, 0, tzinfo=config.TZ), name="daily-backup")
     log.info("Reminder scheduler started (checks every 60 s, Asia/Kolkata).")

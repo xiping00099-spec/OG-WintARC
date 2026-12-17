@@ -31,7 +31,7 @@ def asset_version() -> str:
 NAV = [("home", "Home", "Home", "/"), ("calendar", "Calendar", "Calendar", "/calendar"), ("leaderboard", "Leaderboard", "Leaderboard", "/leaderboard"),
        ("streaks", "Streaks", "Streaks", "/streaks"), ("stats", "Statistics", "Statistics", "/stats"),
        ("participants", "Participants", "Participants", "/participants"), ("sessions", "Sessions", "Sessions", "/sessions"),
-       ("ranks", "Ranks", "Rank ladder", "/ranks"), ("admin", "Admin", "Admin", "/admin"),
+       ("ranks", "Ranks", "Rank ladder", "/ranks"), ("gallery", "Gallery", "Achievement gallery", "/gallery"), ("me", "Me", "My space", "/me"), ("admin", "Admin", "Admin", "/admin"),
        ("about", "Creator", "About the Creator", "/about")]
 
 FAVICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b0b0d'/%3E"

@@ -11,6 +11,8 @@ import config
 import database as db
 import dbconn
 import participant
+import phase3_bot
+import phase4_bot
 import scheduler
 import tg
 
@@ -42,7 +44,7 @@ def setup_logging(cfg):
 COMMANDS = [("start", "Open the menu"), ("menu", "Main menu"), ("register", "Join the challenge"), ("target", "Submit daily targets"),
             ("report", "Submit daily report"), ("profile", "My profile"), ("points", "My daily points"), ("history", "My history"),
             ("leaderboard", "Leaderboard"), ("rules", "Challenge rules"), ("achievements", "My rank, milestones & badges"), ("ranks", "Rank ladder"), ("chart", "Attendance chart"), ("dashboard", "Statistics dashboard"),
-            ("myid", "Show my Telegram ID"), ("cancel", "Cancel current action")]
+            ("photo", "Set my profile photo"), ("weblogin", "Log in to the website"), ("myid", "Show my Telegram ID"), ("cancel", "Cancel current action")]
 
 
 async def post_init(app: Application):
@@ -95,6 +97,13 @@ def build_application(cfg, conn) -> Application:
     for h in g0:
         app.add_handler(h, group=0)
     for h in g1:
+        app.add_handler(h, group=1)
+    for h in phase4_bot.handlers():
+        app.add_handler(h, group=0)
+    p3g0, p3g1 = phase3_bot.handlers()
+    for h in p3g0:
+        app.add_handler(h, group=0)
+    for h in p3g1:
         app.add_handler(h, group=1)
     app.add_error_handler(on_error)
     scheduler.schedule(app)

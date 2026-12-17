@@ -188,7 +188,8 @@ def test_application_builds_and_registers_all_handlers(conn, tmp_path, monkeypat
     # every command added in Phase 2 / 2.5 is really wired in
     assert {"mytargets", "targethistory", "achievements", "ranks", "settarget", "milestones", "setmilestone", "setrank", "finalize",
             "adjust", "adjustments", "revokeadjust", "movereport"} <= cmds
-    assert len(app.handlers[1]) == 1 and app.job_queue is not None
+    assert {"photo", "removephoto", "announce", "weblogin", "health"} <= cmds   # Phase 3
+    assert len(app.handlers[1]) == 2 and app.job_queue is not None   # admin text prompts + the profile-photo receiver
 
 
 class _Msg:

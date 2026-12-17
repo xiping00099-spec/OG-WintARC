@@ -1,5 +1,15 @@
 # Release notes
 
+## Phase 4 (advanced website, dashboards, gallery, monitoring)
+Details, decisions and verification: **`PHASE4-UPGRADE.md`**. No schema change.
+**New:** `perf.py`, `bests.py`, `gallery.py`, `integrity.py`, `phase4_bot.py`; website: personal dashboard (rank history, points vs average, weekly gains, personal bests), `/gallery`, animated podium + Top 5, talking Dr. Arc, Health section on the Admin page; bot: `/health`.
+
+## Phase 3 (announcements, participant login, profile photos)
+Full details, decisions to review and rollback: **`PHASE3-UPGRADE.md`**.
+**New:** `rankhistory.py`, `announcements.py`, `announce_images.py`, `photos.py`, `webauth.py`, `web_me.py`, `phase3_bot.py`, schema **v5** (additive), commands `/photo /removephoto /weblogin /announce`, website `/login` and `/me`, `tests/test_phase3_*.py`.
+**Changed:** website shows profile photos and (after login) lets a participant tick their checklist and upload a photo; backups always keep profile photos; restore wipes web logins.
+**Safe defaults:** announcements OFF until `/announce here` + `/announce on`; never retroactive.
+
 ## Phase 2.5 (target checklists, admin points, report date correction, Creator page)
 Full details, decisions to review, backup note and verification: **`PHASE2_5-UPGRADE.md`**.
 **New:** `targets.py`, `media.py`, `adjustments.py`, `checklist_flow.py`, `web_characters.py`, `web_static/creator.{css,js}`, schema **v4** (additive), commands `/mytargets /targethistory /adjust /adjustments /revokeadjust /movereport /hidetarget /unhidetarget`, `tests/test_phase25_*.py`, `tests/browser/creator_e2e.js`.

@@ -539,7 +539,47 @@ def _migration_4(conn):
         conn.execute("INSERT OR IGNORE INTO bot_settings(key, value) VALUES(?,?)", (k, v))
 
 
-MIGRATIONS = [(1, _migration_1), (2, _migration_2), (3, _migration_3), (4, _migration_4)]  # append (5, fn)... for future schema changes
+def _migration_5(conn):
+    """
+    Phase-3 upgrade: announcements, profile photos, participant website login.
+    PURELY ADDITIVE and safe to re-run: new tables and new settings only; no existing row is touched.
+    Announcements start OFF and are never retroactive (nothing from before the upgrade day is ever announced).
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS announcements(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK(kind IN ('daily_top5','weekly_top5','session_report','achievements')),
+        session_id INTEGER NOT NULL REFERENCES sessions(id), period_key TEXT NOT NULL,
+        title TEXT NOT NULL, caption TEXT NOT NULL, payload TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','failed','skipped')),
+        attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, next_try_at TEXT NOT NULL,
+        chat_id INTEGER, message_id INTEGER, created_at TEXT NOT NULL, sent_at TEXT,
+        UNIQUE(kind, session_id, period_key))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_announcements_due ON announcements(status, next_try_at)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS profile_photos(
+        participant_id INTEGER PRIMARY KEY REFERENCES participants(id), media_id INTEGER NOT NULL REFERENCES media(id),
+        source TEXT NOT NULL CHECK(source IN ('telegram','website','admin')), updated_at TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS profile_photo_history(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, participant_id INTEGER NOT NULL REFERENCES participants(id),
+        media_id INTEGER REFERENCES media(id), action TEXT NOT NULL CHECK(action IN ('set','removed')),
+        source TEXT NOT NULL, actor_id INTEGER, created_at TEXT NOT NULL)""")
+    # Only HASHES of login secrets are stored: a database backup never contains a usable login link or cookie.
+    conn.execute("""CREATE TABLE IF NOT EXISTS web_login_tokens(
+        token_hash TEXT PRIMARY KEY, participant_id INTEGER NOT NULL REFERENCES participants(id),
+        created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS web_sessions(
+        sid_hash TEXT PRIMARY KEY, participant_id INTEGER NOT NULL REFERENCES participants(id), csrf TEXT NOT NULL,
+        created_at TEXT NOT NULL, expires_at TEXT NOT NULL, last_seen TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_web_sessions_participant ON web_sessions(participant_id)")
+    today = config.today().isoformat()
+    for k, v in (("announce_enabled", "0"), ("announce_chat_id", ""), ("announce_from", today),
+                 ("announce_daily_enabled", "1"), ("announce_daily_time", "10:15"),
+                 ("announce_weekly_enabled", "1"), ("announce_weekly_time", "10:30"),
+                 ("announce_session_enabled", "1"), ("announce_achievements_enabled", "1"),
+                 ("web_login_minutes", "10"), ("web_session_days", "14")):
+        conn.execute("INSERT OR IGNORE INTO bot_settings(key, value) VALUES(?,?)", (k, v))
+
+
+MIGRATIONS = [(1, _migration_1), (2, _migration_2), (3, _migration_3), (4, _migration_4), (5, _migration_5)]  # append (6, fn)... for future schema changes
 
 
 def schema_version(conn) -> int:

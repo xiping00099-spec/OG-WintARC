@@ -116,3 +116,33 @@ def get_by_id(conn, media_id):
 
 def decode(row) -> bytes:
     return base64.b64decode(row["data"])
+
+
+AVATAR_SIDE = 480                         # profile photos are square, stored at this size
+MAX_AVATAR_BYTES = 70 * 1024
+
+
+def process_avatar(raw: bytes) -> Processed:
+    """
+    A profile photo: validated exactly like any upload (process_image), then centre-cropped to a square and shrunk, so it
+    looks right in circles on the website and in announcement images and stays small in the database.
+    """
+    base = process_image(raw)  # every security rule of process_image applies; the result is a clean JPEG
+    img = Image.open(io.BytesIO(base.data))
+    img.load()
+    side = min(img.size)
+    left, top = (img.width - side) // 2, (img.height - side) // 3  # a little above centre keeps faces in frame
+    img = img.crop((left, max(0, top), left + side, max(0, top) + side))
+    img = img.resize((min(AVATAR_SIDE, side), min(AVATAR_SIDE, side)), Image.LANCZOS)
+    quality = 84
+    while True:
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=quality, optimize=True, progressive=False)
+        if buf.tell() <= MAX_AVATAR_BYTES or quality <= 50:
+            break
+        quality -= 8
+    if buf.tell() > MAX_AVATAR_BYTES:
+        img = img.resize((320, 320), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=70, optimize=True, progressive=False)
+    return Processed(buf.getvalue(), img.width, img.height)

@@ -379,3 +379,103 @@ td.name .name-tags .rank-chip{margin-left:0}
 @media (prefers-reduced-motion:reduce){.ring-fg{animation:none}}
 html[data-motion=reduce] .ring-fg{animation:none}
 
+
+/* ---- Phase 3: profile photos, participant login, interactive checklist ---- */
+.avatar{border-radius:50%;object-fit:cover;flex:none;background:var(--soft);border:1px solid var(--line-2);display:inline-block;vertical-align:middle}
+.avatar-initials{display:inline-flex;align-items:center;justify-content:center;font-weight:700;color:#fff;background:linear-gradient(135deg,#7c5cd6,#5b3fb0);letter-spacing:.02em}
+.avatar.sm{width:28px;height:28px}
+.nm{display:inline-flex;align-items:center;gap:10px;min-width:0}
+.me-photo{display:flex;gap:20px;align-items:center;flex-wrap:wrap;padding:18px}
+.me-photo .grow{flex:1;min-width:240px}
+.me-photo input[type=file]{max-width:100%;color:var(--muted,#9c92b5)}
+.ck-form{display:flex;align-items:center;gap:12px;margin:0}
+.ck-btn{all:unset;cursor:pointer;display:flex;align-items:center;gap:12px;width:100%;min-height:44px;border-radius:8px;box-sizing:border-box}
+.ck-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.me-photo .form-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.ck-btn:focus-visible{outline:2px solid #d9b45a;outline-offset:3px}
+.ck-box{width:26px;height:26px;border-radius:8px;border:2px solid #584a7d;display:inline-flex;align-items:center;justify-content:center;font-weight:800;color:#09060f;flex:none;transition:background .15s,border-color .15s,transform .1s}
+.ck.done .ck-box{background:#34d399;border-color:#34d399}
+.ck-btn:hover .ck-box{border-color:#a78bfa}
+.ck-btn:active .ck-box{transform:scale(.92)}
+.ck.ro .ck-box{opacity:.7}
+@media (prefers-reduced-motion:reduce){.ck-box{transition:none}.ck-btn:active .ck-box{transform:none}}
+
+/* ---- Phase 4: personal dashboard ---- */
+.chart.line .stroke.s2{stroke:var(--gold);stroke-dasharray:6 5;stroke-dashoffset:0!important;opacity:.85}
+.chart.line.rank .stroke{stroke:var(--violet-2);stroke-width:2.6}
+.chart .podium-band{fill:rgba(217,180,90,.09);stroke:rgba(217,180,90,.25);stroke-width:1}
+.chart .best-ring{fill:none;stroke:var(--gold);stroke-width:2}
+.legend-inline{display:flex;gap:18px;flex-wrap:wrap;font-size:.82rem;color:var(--muted);margin-top:6px}
+.legend-inline i{display:inline-block;width:18px;height:0;border-top:3px solid var(--violet-2);vertical-align:middle;margin-right:6px;border-radius:2px}
+.legend-inline i.gold{border-top:3px dashed var(--gold)}
+.push-note{display:flex;gap:12px;align-items:center;padding:14px 16px}
+.push-note .big{font-size:1.5rem;font-weight:800;color:var(--gold-2);min-width:3.2ch;text-align:center}
+.trend-up{color:var(--st-green)}.trend-down{color:var(--st-red)}
+.best-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.best{border:1px solid var(--line);border-radius:var(--r-sm);padding:14px 16px;background:var(--surface)}
+.best.fresh{border-color:rgba(217,180,90,.55);box-shadow:0 0 0 1px rgba(217,180,90,.2),0 8px 28px rgba(217,180,90,.08)}
+.best-v{font-size:1.6rem;font-weight:800;margin:4px 0;color:var(--gold-2)}
+.feed{list-style:none;margin:0;padding:6px 18px}.feed li{display:block;padding:12px 0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none}.feed li:last-child{border-bottom:0}
+.hall-row{padding:16px 18px;margin-bottom:12px}.hall-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.hall-head .muted{margin-left:auto}
+.holders{display:flex;flex-wrap:wrap;gap:8px}.holder{display:inline-flex;align-items:center;gap:8px;padding:5px 12px 5px 5px;border:1px solid var(--line-2);border-radius:999px;color:var(--ink);text-decoration:none;font-size:.9rem}
+.holder:hover{border-color:var(--violet-2)}.holder small{color:var(--muted)}
+
+/* ---- Phase 4: podium, Top 5 emphasis, talking Dr. Arc. All motion is CSS; the global reduced-motion rules switch it off. ---- */
+.podium{list-style:none;margin:0 0 26px;padding:28px 12px 0;display:flex;justify-content:center;align-items:flex-end;gap:clamp(8px,3vw,28px);border:1px solid var(--line);border-radius:var(--r);
+  background:radial-gradient(120% 90% at 50% 0%,rgba(139,92,246,.16),transparent 60%),var(--surface);position:relative;overflow:hidden}
+.pod{display:flex;flex-direction:column;align-items:center;flex:1 1 0;max-width:230px;min-width:0;text-align:center}
+.pod.p0{order:2}.pod.p1{order:1}.pod.p2{order:3}
+.pod-who{display:flex;flex-direction:column;align-items:center;gap:6px;position:relative;padding-top:6px;max-width:100%;transition:transform .3s var(--spring)}
+.pod-who:hover,.pod-who:focus-within{transform:translateY(-4px)}
+.pod-name{color:var(--ink);text-decoration:none}.pod-name:hover,.pod-name:focus-visible{text-decoration:underline;text-underline-offset:3px}
+.pod-av{position:relative;display:inline-flex;border-radius:50%;padding:4px;background:var(--medal)}
+.pod-av .avatar{display:block}
+.pod.gold{--medal:linear-gradient(135deg,#f0d48a,#d9b45a 55%,#a67c1e);--glow:rgba(217,180,90,.55)}
+.pod.silver{--medal:linear-gradient(135deg,#eceef7,#aeb3c7 60%,#7c8196);--glow:rgba(190,196,220,.35)}
+.pod.bronze{--medal:linear-gradient(135deg,#e8b48a,#cd8654 60%,#8d5430);--glow:rgba(205,134,84,.38)}
+.pod.gold .pod-av{box-shadow:0 0 0 0 var(--glow);animation:podGlow 3.2s ease-in-out infinite}
+.crown{font-size:1.7rem;line-height:1;color:var(--gold-2);position:absolute;top:-22px;left:50%;transform:translateX(-50%);filter:drop-shadow(0 2px 8px rgba(217,180,90,.7));animation:crownBob 3s ease-in-out infinite;pointer-events:none}
+.pod-name{display:block;font-weight:700;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.98rem}
+.pod.p0 .pod-name{font-size:1.1rem}
+.pod-val{font-weight:800;font-size:1.25rem;color:var(--gold-2);font-variant-numeric:tabular-nums;margin:2px 0 10px}
+.pod-step{width:100%;display:flex;justify-content:center;align-items:flex-start;padding-top:12px;border-radius:14px 14px 0 0;background:var(--medal);color:#1a1226;font-size:1.6rem;opacity:.92;transform-origin:bottom}
+.pod.p0 .pod-step{height:128px}.pod.p1 .pod-step{height:96px}.pod.p2 .pod-step{height:72px}
+html.js .podium .pod-step{transform:scaleY(0)}html.js .podium .pod-who,html.js .podium .pod-val{opacity:0;transform:translateY(18px)}
+html.js .podium.in .pod-step{transform:none;transition:transform .9s var(--spring);transition-delay:calc(var(--d,0) * 1ms)}
+html.js .podium.in .pod-who,html.js .podium.in .pod-val{opacity:1;transform:none;transition:opacity .6s var(--ease),transform .7s var(--spring);transition-delay:calc(var(--d,0) * 1ms + 350ms)}
+.pod.p2{--d:0}.pod.p1{--d:250}.pod.p0{--d:500}
+.pod.gold .pod-who::after,.pod.gold .pod-who::before{content:"✦";position:absolute;color:var(--gold-2);font-size:.9rem;animation:twinkle 2.4s ease-in-out infinite;pointer-events:none}
+.pod.gold .pod-who::before{left:-6px;top:22px}.pod.gold .pod-who::after{right:-4px;top:48px;animation-delay:1.1s;font-size:.7rem}
+.podium-tip{text-align:center;margin:-14px 0 18px}
+.pod.gold .pod-av{cursor:pointer}
+.confetti{position:absolute;left:50%;top:42%;width:8px;height:13px;border-radius:2px;background:var(--c);pointer-events:none;animation:confetti 1.3s cubic-bezier(.15,.7,.3,1) forwards}
+@keyframes confetti{0%{transform:translate(-50%,-50%) rotate(0);opacity:1}100%{transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) rotate(var(--rot));opacity:0}}
+@keyframes crownBob{0%,100%{transform:translateX(-50%) translateY(0) rotate(-4deg)}50%{transform:translateX(-50%) translateY(-5px) rotate(4deg)}}
+@keyframes podGlow{0%,100%{box-shadow:0 0 0 0 var(--glow)}50%{box-shadow:0 0 28px 6px var(--glow)}}
+@keyframes twinkle{0%,100%{opacity:.15;transform:scale(.7)}50%{opacity:1;transform:scale(1.15)}}
+@media(max-width:520px){.pod-name{font-size:.82rem}.pod.p0 .pod-name{font-size:.92rem}.pod-val{font-size:1.05rem}.pod.p0 .pod-step{height:100px}.pod.p1 .pod-step{height:76px}.pod.p2 .pod-step{height:58px}.podium{padding-top:34px}}
+/* Top 5 rows: a coloured spine; the leader's row gets a single gold sweep when the table appears */
+.board tr.top5 td:first-child{box-shadow:inset 3px 0 0 var(--violet-2)}
+.board tr.top td:first-child{box-shadow:inset 3px 0 0 var(--gold)}
+.board tr.top1{background:linear-gradient(100deg,rgba(217,180,90,.14),transparent 55%)}
+html.js .reveal.in .board tr.top1{background-size:220% 100%;animation:sweep 1.6s var(--ease) .4s 1 both}
+@keyframes sweep{0%{background-position:120% 0}100%{background-position:0 0}}
+/* Talking Dr. Arc */
+.doc-talk{position:relative;display:inline-block;flex:none}
+.doc-btn{all:unset;cursor:pointer;display:block;border-radius:16px}.doc-btn:focus-visible{outline:2px solid var(--gold);outline-offset:4px}
+.doc-talk.hop .doc-btn{animation:docHop .55s var(--spring)}
+.doc-say{position:absolute;right:calc(100% + 8px);top:6px;width:max-content;max-width:min(260px,62vw);padding:10px 14px;border-radius:14px 14px 4px 14px;background:var(--soft);border:1px solid var(--line-2);
+  color:var(--ink);font-size:.88rem;line-height:1.35;opacity:0;transform:translateX(8px) scale(.96);transition:opacity .25s,transform .35s var(--spring);pointer-events:none;box-shadow:var(--shadow)}
+.doc-talk.show .doc-say{opacity:1;transform:none}
+@media(max-width:700px){.doc-say{right:0;left:auto;top:auto;bottom:calc(100% + 6px);max-width:min(240px,calc(100vw - 32px));transform:translateY(6px) scale(.96);border-radius:14px 14px 4px 14px}.doc-talk.show .doc-say{transform:none}}
+@keyframes docHop{0%{transform:translateY(0)}35%{transform:translateY(-14px) rotate(-3deg)}65%{transform:translateY(0) rotate(2deg)}100%{transform:none}}
+
+/* ---- Phase 4: health monitor ---- */
+.hl{display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:800;letter-spacing:.06em;border:1px solid}
+.hl-ok{color:var(--st-green);border-color:rgba(52,211,153,.45);background:rgba(52,211,153,.08)}
+.hl-warn{color:#f5c451;border-color:rgba(245,196,81,.45);background:rgba(245,196,81,.08)}
+.hl-fail{color:var(--st-red);border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.1)}
+.hl-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.hl-trail{display:inline-flex;gap:4px;align-items:center}
+i.hl-dot{width:10px;height:10px;border-radius:50%;display:inline-block;border:0}
+i.hl-dot.hl-ok{background:var(--st-green)}i.hl-dot.hl-warn{background:#f5c451}i.hl-dot.hl-fail{background:var(--st-red)}

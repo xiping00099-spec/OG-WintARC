@@ -67,14 +67,14 @@ def test_future_migration_preserves_records_and_backs_up(tmp_path):
     p = ppl.register(c, "Keep Me", "dummy", s["id"], telegram_user_id=5)
     approved_report(c, p, s, config.today())
 
-    def v5(conn):
+    def v6(conn):
         conn.execute("ALTER TABLE participants ADD COLUMN nickname TEXT")
 
-    migrations = db.MIGRATIONS + [(5, v5)]
-    assert db.migrate(c, tmp_path / "bk", migrations) == 5
+    migrations = db.MIGRATIONS + [(6, v6)]
+    assert db.migrate(c, tmp_path / "bk", migrations) == 6
     assert c.execute("SELECT display_name, nickname FROM participants").fetchone()["display_name"] == "Keep Me"
     assert c.execute("SELECT COUNT(*) FROM daily_reports").fetchone()[0] == 1
-    assert list((tmp_path / "bk").glob("arc-pre-migration-v4-*.db"))
+    assert list((tmp_path / "bk").glob("arc-pre-migration-v5-*.db"))
 
 
 def test_failed_migration_rolls_back(tmp_path):
@@ -85,7 +85,7 @@ def test_failed_migration_rolls_back(tmp_path):
         raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError):
-        db.migrate(c, tmp_path / "bk", db.MIGRATIONS + [(5, bad)])
+        db.migrate(c, tmp_path / "bk", db.MIGRATIONS + [(6, bad)])
     assert db.schema_version(c) == db.MIGRATIONS[-1][0]
     assert "x" not in [r["name"] for r in c.execute("PRAGMA table_info(participants)")]
 

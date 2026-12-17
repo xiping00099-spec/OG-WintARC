@@ -223,6 +223,39 @@
       setTimeout(function () { try { cord.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }, 80);
     }
   }
+
+  /* ---------- Phase 4: talking Dr. Arc + podium celebration (every effect is skipped when animations are reduced) ---------- */
+  $$('.doc-talk').forEach(function (box) {
+    var lines = []; try { lines = JSON.parse(box.getAttribute('data-say') || '[]'); } catch (e) { /* ignore */ }
+    var i = 0, say = $('.doc-say', box), btn = $('.doc-btn', box), timer;
+    if (!lines.length || !say || !btn) return;
+    btn.addEventListener('click', function () {
+      say.textContent = lines[i++ % lines.length];
+      box.classList.add('show'); if (!reduced()) { box.classList.remove('hop'); void box.offsetWidth; box.classList.add('hop'); }
+      clearTimeout(timer); timer = setTimeout(function () { box.classList.remove('show', 'hop'); }, 4200);
+    });
+  });
+  var podium = $('[data-podium]');
+  if (podium) {
+    var winner = $('.pod.gold .pod-av', podium), tip = $('[data-podium-tip]');
+    if (winner) {
+      if (tip) tip.hidden = false;
+      winner.setAttribute('role', 'button'); winner.setAttribute('tabindex', '0'); winner.setAttribute('aria-label', 'Celebrate the leader, ' + (podium.getAttribute('data-winner') || ''));
+      var celebrate = function () {
+        if (reduced()) { toast('Congratulations ' + (podium.getAttribute('data-winner') || '') + '!'); return; }
+        var colors = ['#f0d48a', '#d9b45a', '#a78bfa', '#8b5cf6', '#7dd3fc', '#34d399'];
+        for (var n = 0; n < 36; n++) {
+          var c = document.createElement('i'); c.className = 'confetti';
+          var ang = Math.random() * Math.PI * 2, dist = 90 + Math.random() * 190;
+          c.style.setProperty('--c', colors[n % colors.length]); c.style.setProperty('--dx', Math.cos(ang) * dist + 'px');
+          c.style.setProperty('--dy', (Math.sin(ang) * dist - 60) + 'px'); c.style.setProperty('--rot', (Math.random() * 720 - 360) + 'deg');
+          podium.appendChild(c); setTimeout(function (el) { el.remove(); }.bind(null, c), 1400);
+        }
+      };
+      winner.addEventListener('click', celebrate);
+      winner.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); celebrate(); } });
+    }
+  }
   /* page-load focus + a safety net so a script error never leaves the page hidden */
   addEventListener('error', function () { root.classList.remove('intro-pending'); if (intro) { intro.hidden = true; } inertPage(false); });
 })();

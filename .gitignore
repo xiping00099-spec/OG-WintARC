@@ -8,3 +8,8 @@ __pycache__/
 node_modules/
 tests/browser/shots/
 tests/browser/package-lock.json
+
+# added in the Phase-1 upgrade: never upload these
+venv/
+.venv/
+*.pyc

@@ -198,7 +198,7 @@ def test_leaderboard_columns_and_daily_target_progress(conn, session, site):
         assert col in page, col
     assert "4h 00m of 8h 00m" in page and "Report pending" in page and "No target set" in page
     ranked = leaderboard.rank(reports.build_summaries(conn, session, TODAY), "net")
-    names = re.findall(r'class="name"><a [^>]*>([^<]+)</a>', page)
+    names = re.findall(r'class="name"><span class="nm">.*?<a [^>]*>([^<]+)</a>', page)
     assert names == [s.name for _, s in ranked]  # same order as the Telegram leaderboard
 
 

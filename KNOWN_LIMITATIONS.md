@@ -27,7 +27,19 @@
 * Dr. Arc only reflects study progress; it gives no medical advice.
 * Reminders and the nightly backup only run while the service is awake.
 * Milestone awards, badges and finalised results are permanent once written; correcting a report later does not revoke them.
-* A session's automatic finalisation, badge messages and the admin summary need the bot to be awake after 10:00 IST on the day after the session ends (it catches up when it wakes). The group announcement and image report arrive in a later phase.
+* A session's automatic finalisation, badge messages and the admin summary need the bot to be awake after 10:00 IST on the day after the session ends (it catches up when it wakes). Group announcements and the session image report are Phase 3 (see PHASE3-UPGRADE.md).
 * Streak Freezes and milestones are computed from the stored reports; a participant can see a streak change if an admin corrects an old report (the freeze ledger voids, never deletes, events that stop being true).
-* Target checklists are ticked in Telegram; the public website shows them read-only (participant login arrives with profile photos). Pictures are stored in the database and left out of backups by default (`backup_include_media`).
+* Target checklists are ticked in Telegram; the public website shows them read-only; a logged-in participant can tick their own tasks on the website (`/me`). Pictures are stored in the database and left out of backups by default (`backup_include_media`).
 * The Creator page animation was measured only in a software-rendered desktop browser, not on real phones; with reduced motion, JavaScript off or the opening scene set to "never" it is a still page.
+
+**Phase 3**
+* Telegram delivery of announcement pictures, group permissions and how the cards look inside the Telegram app were not tested against real Telegram.
+* Announcement delivery is at-least-once (a crash at the worst moment could duplicate one, never lose it). After a long outage only the latest day/week is posted.
+* Profile photos are public (website, announcements) once uploaded; only the current photo is served. Names with emoji/non-Latin letters may show as boxes in the pictures.
+* Website logins need `PUBLIC_URL` for `/weblogin`. A participant's website session ends when they log out, after 14 days, or when they are deactivated.
+
+**Phase 4**
+* Effects and charts were checked in Chromium only (not Safari/Firefox) and not with a screen reader.
+* The data-loss watch compares with the previous run (every 6 hours); a loss and a restore inside one interval can be missed. Use `/health ack` after intended deletions.
+* On Turso, `quick_check` / `foreign_key_check` may not be supported by the driver; the monitor then shows a warning ("not available") instead of a result.
+* Rank history for past days orders ties by verified minutes, then name (the leaderboard also uses longest streak). Rank *numbers* are always identical to the leaderboard.

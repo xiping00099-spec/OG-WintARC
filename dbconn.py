@@ -449,8 +449,10 @@ def dump_to_sqlite(conn, dest_path) -> dict:
                 rows = conn.execute(f"SELECT * FROM {_quote(t['name'])}").fetchall()
                 if rows:
                     if t["name"] == "media" and not with_media:  # keep every row (ids/tokens/hashes stay valid), drop only the picture bytes
-                        di = list(rows[0].keys()).index("data")
-                        rows = [tuple("" if i == di else v for i, v in enumerate(r)) for r in rows]
+                        keys = list(rows[0].keys())
+                        di, ki = keys.index("data"), keys.index("kind")
+                        # profile photos are small and cannot be recreated from anywhere else, so their bytes ALWAYS stay in a backup
+                        rows = [tuple("" if (i == di and r[ki] != "avatar") else v for i, v in enumerate(r)) for r in rows]
                     dest.executemany(f"INSERT INTO {_quote(t['name'])} VALUES ({','.join('?' * len(rows[0]))})", [tuple(r) for r in rows])
                 counts[t["name"]] = len(rows)
             if has_seq:
@@ -573,7 +575,9 @@ def restore_from_sqlite(conn, backup_path, *, force=False, snapshot_dir=None, la
                     # (children first). Settings-like tables (milestone_defs, rank_defs) are configuration and stay.
                     derived = ([("milestone_awards", 3), ("badges", 3), ("session_results", 3), ("session_finalized", 3),
                                 ("streak_freeze_ledger", 3), ("target_schedule", 2),
-                               ("target_list_history", 4), ("target_items", 4), ("target_lists", 4), ("point_adjustments", 4), ("report_date_changes", 4), ("media", 4)])
+                               ("target_list_history", 4), ("target_items", 4), ("target_lists", 4), ("point_adjustments", 4), ("report_date_changes", 4),
+                                ("announcements", 5), ("profile_photo_history", 5), ("profile_photos", 5), ("web_login_tokens", 5), ("web_sessions", 5),
+                                ("media", 4)])
                     for t, since in derived:
                         if version < since and t in existing:
                             conn.execute(f"DELETE FROM {t}")
@@ -589,6 +593,9 @@ def restore_from_sqlite(conn, backup_path, *, force=False, snapshot_dir=None, la
                             conn.executemany(f"INSERT INTO {_quote(n)} ({cols}) VALUES ({','.join('?' * len(rows[0]))})", [tuple(r) for r in rows])
                     for token, payload in kept_media.items():  # a lean backup carries no picture bytes: put the live ones back
                         conn.execute("UPDATE media SET data=? WHERE token=? AND data=''", (payload, token))
+                    for t in ("web_login_tokens", "web_sessions"):  # a restored backup must never bring old logins back to life
+                        if t in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+                            conn.execute(f"DELETE FROM {t}")
                     if seq or "sqlite_sequence" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}:
                         conn.execute("DELETE FROM sqlite_sequence")
                         for name, value in seq:

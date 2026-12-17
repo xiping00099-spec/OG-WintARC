@@ -270,7 +270,7 @@ def test_v3_database_migrates_to_v4_with_every_existing_row_unchanged(tmp_path):
     c.close()
 
     c = db.connect(tmp_path / "prod.db")
-    assert db.migrate(c, tmp_path / "bk2") == 4 and db.migrate(c, tmp_path / "bk2") == 4  # safe to re-run
+    assert db.migrate(c, tmp_path / "bk2") == 5 and db.migrate(c, tmp_path / "bk2") == 5  # safe to re-run
     for t in tables:
         if t == "bot_settings":
             continue  # new settings are added; checked below

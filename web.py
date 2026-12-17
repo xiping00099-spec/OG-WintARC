@@ -9,6 +9,7 @@ profiles, settings, About the Creator and a read-only admin control room.
 * Public pages show names and verified numbers only: no notes, Telegram IDs or review comments.
 """
 import gzip
+import email.policy
 import hmac
 import json
 import contextlib
@@ -21,6 +22,7 @@ import time
 from datetime import date, datetime, timedelta
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from email.parser import BytesParser
 from urllib.parse import parse_qs, urlparse
 
 import config
@@ -33,13 +35,20 @@ import export
 import leaderboard
 import media
 import participants as ppl
+import bests
+import gallery
+import integrity
+import perf
+import photos
 import reports
 import targets
 import scoring
 import web_badges as wb
 import web_characters as wc
 import web_charts as charts
-from utils import fmt_hours, fmt_minutes
+import web_me
+import webauth
+from utils import ValidationError, fmt_hours, fmt_minutes
 from web_doctor import STATES as DOCTOR_STATES, doctor
 from web_theme import (STATIC_DIR, STATIC_FILES, asset_version, count, empty_state, human_range, initials, layout, meter, page_head,
                        stat_item, stats_row, status_dot)
@@ -104,6 +113,13 @@ class Ctx:
         return data
 
     @property
+    def avatars(self):
+        """{participant_id: media token} of everybody with a public profile photo (one query per request)."""
+        if not hasattr(self, "_avatars"):
+            self._avatars = photos.tokens_for(self.conn)
+        return self._avatars
+
+    @property
     def active(self):
         return [s for s in self.summaries if s.active]
 
@@ -153,7 +169,7 @@ def link(ctx, s):
 def name_cell(ctx, s):
     """Name + current-session rank + permanent badges from earlier (and this) sessions. Badges never affect the ranking."""
     rank = achievements.rank_for(ctx.ranks, s.net_points)
-    return f'{link(ctx, s)}<span class="name-tags">{wb.rank_chip(rank, compact=True)}{wb.badge_chips(ctx.badges.get(s.participant_id, []))}</span>'
+    return f'<span class="nm">{web_me.avatar_html(ctx.avatars.get(s.participant_id), s.name, 28, "avatar sm")}{link(ctx, s)}</span><span class="name-tags">{wb.rank_chip(rank, compact=True)}{wb.badge_chips(ctx.badges.get(s.participant_id, []))}</span>'
 
 
 def legend():
@@ -291,6 +307,57 @@ def page_home(ctx):
     return ctx.page("Home", hero + stats + today_card + board + f'<section class="section"><div class="grid g3 stagger">{explore}</div></section>', "home")
 
 
+def podium_html(ctx, ranked, main):
+    """Top three as a podium. DOM order is 1-2-3 (reading order for screen readers); CSS places 2-1-3. Ties keep the shared rank number."""
+    cols = ""
+    for pos, (r, s) in enumerate(ranked[:3]):
+        medal = ("gold", "silver", "bronze")[pos]
+        crown = '<span class="crown" aria-hidden="true">♛</span>' if pos == 0 else ""
+        size = 88 if pos == 0 else 68
+        href = q(ctx.url("/participant/" + str(s.participant_id)))
+        cols += (f'<li class="pod {medal} p{pos}"><div class="pod-who">{crown}<span class="pod-av">{web_me.avatar_html(ctx.avatars.get(s.participant_id), s.name, size, "avatar")}</span>'
+                 f'<a class="pod-name" href="{href}">{q(s.name)}</a></div><span class="pod-val">{q(main(s))}</span>'
+                 f'<span class="pod-step" aria-hidden="true"><b>{r}</b></span></li>')
+    return (f'<ol class="podium reveal" aria-label="Top three" data-podium data-winner="{q(ranked[0][1].name)}">{cols}</ol>'
+            '<p class="muted small podium-tip" data-podium-tip hidden>Tap the winner to celebrate.</p>') if cols else ""
+
+
+def doctor_lines_public(ctx, s):
+    lines = []
+    if s.current_streak >= 2:
+        lines.append(f"{s.name.split()[0]} is on a {s.current_streak}-day streak. Keep it alive!")
+    if s.verified_minutes:
+        lines.append(f"{fmt_hours(s.verified_minutes)} of verified study so far this session.")
+    lines.append(f"{s.net_points} net points and counting.")
+    lines.append("Small steps every day add up to big results.")
+    return lines
+
+
+def doctor_lines_me(user, view, data, s):
+    first = user["display_name"].split()[0]
+    lines = []
+    if view is not None and view["total"]:
+        left = view["total"] - view["done"]
+        lines.append(f"All {view['total']} tasks done today. Brilliant, {first}!" if left == 0 else f"{left} task{'s' if left != 1 else ''} left today. You've got this, {first}!")
+    if data:
+        if data["moved"] > 0:
+            lines.append(f"You climbed {data['moved']} place{'s' if data['moved'] != 1 else ''} this week!")
+        if data["above"]:
+            lines.append(f"Only {data['above']['gap'] + 1} points to pass {data['above']['name'].split()[0]}.")
+        elif data["cur_rank"] == 1:
+            lines.append("You are on top of the leaderboard. Defend it!")
+    if s is not None and s.current_streak >= 2:
+        lines.append(f"{s.current_streak}-day streak. Don't break the chain!")
+    lines.append("Small steps every day add up to big results.")
+    return lines
+
+
+def talking_doctor(state, size, lines):
+    """Dr. Arc as a button: tapping shows the next message (written by the server from real data) with a small hop. Works without JavaScript as a static picture."""
+    return (f'<span class="doc-talk" data-say="{q(json.dumps(lines))}"><button type="button" class="doc-btn" aria-label="Dr. Arc says something encouraging. Tap to hear it.">'
+            f'{doctor(state, size, True)}</button><span class="doc-say" role="status" aria-live="polite"></span></span>')
+
+
 def page_leaderboard(ctx, kind, page):
     kind = kind if kind in leaderboard.BOARDS else "net"
     ranked = leaderboard.rank(ctx.summaries, kind)
@@ -306,7 +373,7 @@ def page_leaderboard(ctx, kind, page):
     rows = ""
     for r, s in ranked[page * size:(page + 1) * size]:
         net_cell = "" if kind == "net" else f'<td class="r num" data-l="Net points">{s.net_points}</td>'
-        rows += (f'<tr class="{"top" if r <= 3 else ""}"><td class="rank"><span class="medal m{r if r <= 3 else 0}">{r}</span></td><td class="name">{name_cell(ctx, s)}</td>'
+        rows += (f'<tr class="{"top" if r <= 3 else ""}{" top5" if r <= 5 else ""}{" top1" if r == 1 else ""}"><td class="rank"><span class="medal m{r if r <= 3 else 0}">{r}</span></td><td class="name">{name_cell(ctx, s)}</td>'
                  f'<td class="r num" data-l="{q(leaderboard.BOARDS[kind][1])}"><b>{q(main(s))}</b></td><td class="r num" data-l="Hours">{fmt_hours(s.verified_minutes)}</td>'
                  f'{net_cell}<td class="r num" data-l="Streak">{s.current_streak}</td><td class="today-cell" data-l="Today\'s target">{today_progress(ctx, s)}</td></tr>')
     table = ('<div class="card pad-0 reveal"><table class="board"><thead><tr><th>#</th><th>Participant</th><th class="r">' + q(leaderboard.BOARDS[kind][1]) +
@@ -315,7 +382,8 @@ def page_leaderboard(ctx, kind, page):
     if pages > 1:
         pager = '<div class="seg" style="margin-top:20px">' + "".join(f'<a href="{q(ctx.url("/leaderboard", kind=kind, page=i))}"{" aria-current=true" if i == page else ""}>{i + 1}</a>' for i in range(pages)) + "</div>"
     note = '<p class="muted small" style="margin-top:16px">Ties are broken by net points, then hours, then longest streak, then name.</p>'
-    return ctx.page("Leaderboard", f'{head}<div class="seg reveal" style="margin-bottom:20px">{tabs}</div>{table}{pager}{note}', "leaderboard")
+    podium = podium_html(ctx, ranked, main) if page == 0 else ""
+    return ctx.page("Leaderboard", f'{head}<div class="seg reveal" style="margin-bottom:20px">{tabs}</div>{podium}{table}{pager}{note}', "leaderboard")
 
 
 def streak_series(act, days):
@@ -458,14 +526,43 @@ def page_participants(ctx):
     return ctx.page("Participants", f'{head}<div class="grid g3 stagger">{cards}</div>', "participants")
 
 
+def page_gallery(ctx):
+    g = gallery.overview(ctx.conn, ctx.session, ctx.today)
+    t = g["totals"]
+    stats = stats_row([stat_item("Badges awarded", count(t["badges"]), "permanent, across all sessions"), stat_item("Milestones unlocked", count(t["milestones"]), "bonus-point and lifetime"),
+                       stat_item("Achievers", count(t["achievers"]), f"of {t['members']} active in this session")])
+    items = []
+    for r in g["recent"]:
+        pts = f' <span class="chip">+{r["points"]} pts</span>' if r["points"] else ""
+        who = web_me.avatar_html(ctx.avatars.get(r["pid"]), r["name"], 36, "avatar")
+        href = q(ctx.url("/participant/" + str(r["pid"])))
+        items.append(f'<li><span class="nm">{who}<span><a href="{href}">{q(r["name"])}</a> unlocked <b>{q(r["title"])}</b>{pts}'
+                     f'<span class="muted small"> · {_fmt_date(r["unlocked_on"], True)}</span></span></span></li>')
+    recent = "".join(items)
+    recent = (f'<section class="section"><div class="head"><h2 class="h2">Recent unlocks</h2></div><ul class="feed card reveal">{recent}</ul></section>'
+              if recent else f'<section class="section">{empty_state("No unlocks yet", "Milestones appear here the moment someone reaches them.")}</section>')
+    rar = "".join(f'<div class="ms{" on" if r["held"] else ""}"><b>{q(r["title"])}</b><div class="small">{"+" + str(r["points"]) + " pts · " if r["points"] else "badge · "}'
+                  f'held by {r["held"]} of {r["of"]}</div>{meter(r["pct"])}</div>' for r in g["rarity"])
+    rarity = f'<section class="section"><div class="head"><h2 class="h2">How rare is each milestone?</h2></div><div class="ms-grid reveal">{rar}</div></section>' if rar else ""
+    hall = ""
+    for grp in g["hall"]:
+        chips = "".join(f'<a class="holder" href="{q(ctx.url("/participant/" + str(h["pid"])))}" title="{q(h["detail"])}">{web_me.avatar_html(ctx.avatars.get(h["pid"]), h["name"], 28, "avatar sm")}'
+                        f'<span>{q(h["name"])}<small> · S{int(h["session"]):02d}</small></span></a>' for h in grp["holders"])
+        hall += f'<div class="card hall-row reveal"><div class="hall-head">{wb.badge_icon(grp["key"], 26)}<b>{q(grp["label"])}</b><span class="muted small">{len(grp["holders"])} awarded</span></div><div class="holders">{chips}</div></div>'
+    hall = (f'<section class="section"><div class="head"><h2 class="h2">Hall of badges</h2></div>{hall}</section>' if hall else
+            f'<section class="section"><div class="head"><h2 class="h2">Hall of badges</h2></div>{empty_state("No badges yet", "Badges are awarded permanently when a session is finalised.")}</section>')
+    head = '<div class="page-head reveal"><div><div class="eyebrow">Hall of fame</div><h1 class="h1" style="margin-top:4px">Achievement gallery</h1></div></div>'
+    return ctx.page("Achievement gallery", head + stats + recent + rarity + hall, "gallery")
+
+
 def page_participant(ctx, pid):
     s = next((x for x in ctx.summaries if x.participant_id == pid), None)
     if s is None:
         return None
     days = elapsed_days(ctx)
     state = doctor_state_for(s, ctx.today)
-    hero = (f'<div class="page-head reveal"><div class="person"><div class="initials" style="width:64px;height:64px;font-size:1.3rem">{q(initials(s.name))}</div><div class="meta">'
-            f'<div class="eyebrow">{"School-going" if s.school_type == "school" else "Dummy-school"}{"" if s.active else " · inactive"}</div><h1 class="h1" style="margin-top:4px">{q(s.name)}</h1></div></div>{doctor(state, 96)}</div>')
+    hero = (f'<div class="page-head reveal"><div class="person">{web_me.avatar_html(ctx.avatars.get(s.participant_id), s.name, 72)}<div class="meta">'
+            f'<div class="eyebrow">{"School-going" if s.school_type == "school" else "Dummy-school"}{"" if s.active else " · inactive"}</div><h1 class="h1" style="margin-top:4px">{q(s.name)}</h1></div></div>{talking_doctor(state, 96, doctor_lines_public(ctx, s))}</div>')
     stats = stats_row([stat_item("Net points", count(s.net_points), f"gross {s.gross_points} + milestones {s.bonus_points}" + (f" {s.adjustment_total:+d} admin" if s.adjustment_total else "") + f" − penalties {s.penalty_total}"),
                        stat_item("Verified study", count(s.verified_minutes / 60, 1, "<small>h</small>"), f"avg {fmt_hours(s.avg_minutes)} per day"),
                        stat_item("Current streak", count(s.current_streak, 0, "<small>days</small>"), f"longest {s.longest_streak}"),
@@ -496,7 +593,7 @@ def page_participant(ctx, pid):
                      f'<td class="r num"><b>{p.gross if p else 0}</b></td><td class="r num">{"−" + str(r.penalty) if r.penalty else "0"}</td></tr>')
     table = (('<div class="card pad-0 scroll-x reveal"><table class="tbl"><thead><tr><th>Date</th><th>Status</th><th class="r">Study</th><th class="r">Hours</th><th class="r">Exercise</th><th class="r">Subjects</th>'
               '<th class="r">Gross</th><th class="r">Penalty</th></tr></thead><tbody>' + rows + "</tbody></table></div>") if rows else empty_state("No approved days yet", "Points appear here once an admin approves a report."))
-    body = (hero + stats + targets_section(ctx, s) + achievements_section(ctx, s) + extra + f'<section class="section"><div class="head"><h2 class="h2">Calendar</h2></div>{calendar_block(s)}</section>' + subj
+    body = (hero + stats + targets_section(ctx, s) + achievements_section(ctx, s) + performance_section(ctx, pid) + extra + f'<section class="section"><div class="head"><h2 class="h2">Calendar</h2></div>{calendar_block(s)}</section>' + subj
             + f'<section class="section"><div class="head"><h2 class="h2">Daily points</h2></div>{table}</section>')
     return ctx.page(s.name, body, "participants")
 
@@ -834,6 +931,25 @@ def db_members(conn, session_id):
                         "WHERE m.session_id=? ORDER BY lower(p.display_name), p.id", (session_id,)).fetchall()
 
 
+def health_section(ctx):
+    """Live integrity + backup report. Every check is read-only, so running them on the website's read-only connection is safe."""
+    try:
+        checks, _ = integrity.run_checks(ctx.conn, ctx.cfg, ctx.session, ctx.summaries)
+    except Exception:  # noqa: BLE001 - the admin page must still open if monitoring itself breaks
+        log.exception("health checks failed")
+        return '<div class="notice bad">The health checks could not run. See the server log.</div>'
+    status = integrity.overall(checks)
+    word = {"ok": "All healthy", "warn": "Needs attention", "fail": "Problem detected"}[status]
+    rows = "".join(f'<tr><td><span class="hl hl-{c["status"]}">{c["status"].upper()}</span></td><td>{q(c["label"])}</td><td>{q(c["detail"])}</td></tr>' for c in checks)
+    last = integrity.last_run(ctx.conn)
+    hist = integrity.history(ctx.conn)[:12]
+    trail = "".join(f'<i class="hl-dot hl-{h["status"]}" title="{q(h["at"][5:16].replace("T", " "))}: {q(h["status"])}"></i>' for h in reversed(hist))
+    note = (f'Scheduled check last ran {q(last["at"][5:16].replace("T", " "))} IST ({q(last["status"])}). ' if last else "The scheduled check has not run yet. ")
+    return (f'<div class="card"><div class="hl-head"><span class="hl hl-{status}">{word}</span><span class="hl-trail" aria-label="Recent scheduled checks">{trail}</span></div>'
+            f'<div class="scroll-x"><table class="tbl"><thead><tr><th>Status</th><th>Check</th><th>Result</th></tr></thead><tbody>{rows}</tbody></table></div>'
+            f'<p class="muted small" style="margin-top:10px">{note}Checks run every 6 hours and on /health in the bot; admins are alerted when the set of problems changes.</p></div>')
+
+
 def page_admin(ctx):
     c, sid = ctx.conn, ctx.session["id"]
     sm = ctx.summaries
@@ -842,7 +958,7 @@ def page_admin(ctx):
     unreachable = c.execute("SELECT DISTINCT p.display_name FROM reminders_sent r JOIN participants p ON p.id=r.participant_id WHERE r.status='blocked' ORDER BY 1").fetchall()
     top = stats_row([stat_item("Pending approval", count(len(pend)), "approve in Telegram with /admin"), stat_item("Participants", count(sum(1 for s in sm if s.active))),
                      stat_item("Inactive or removed", count(sum(1 for s in sm if not s.active))), stat_item("Unreachable in Telegram", count(len(unreachable)), "have not pressed Start")])
-    subnav = '<nav class="subnav" aria-label="Admin sections">' + "".join(f'<a href="#{a}">{t}</a>' for a, t in (("pending", "Pending"), ("penalties", "Penalties"), ("adjustments", "Adjustments"), ("people", "Participants"), ("activity", "Activity"), ("storage", "Storage"))) + "</nav>"
+    subnav = '<nav class="subnav" aria-label="Admin sections">' + "".join(f'<a href="#{a}">{t}</a>' for a, t in (("pending", "Pending"), ("penalties", "Penalties"), ("adjustments", "Adjustments"), ("people", "Participants"), ("activity", "Activity"), ("health", "Health"), ("storage", "Storage"))) + "</nav>"
     actions = (f'<div class="btn-row" style="margin:0 0 8px"><a class="btn" href="/admin/export.xlsx?s={sid}" data-confirm="The export contains participant names and all verified records. Download it?" '
                'data-confirm-title="Download the XLSX export?" data-confirm-label="Download">Download XLSX export</a>'
                '<form method="post" action="/admin/logout" data-noload><button class="btn ghost" type="submit" data-confirm="You will need the password to come back." data-confirm-title="Log out of admin?" data-confirm-label="Log out">Log out</button></form></div>')
@@ -886,7 +1002,7 @@ def page_admin(ctx):
         return f'<section class="section" id="{i}"><div class="head"><h2 class="h2">{t}</h2></div>{inner}</section>'
     body = (page_head("Admin", "Control room", "A read-only view of the live database.", "pending" if pend else "approved") + warns + top + subnav + actions
             + sec("pending", "Pending approval", pending_html) + sec("penalties", "Penalty ledger", pen_html) + sec("adjustments", "Manual point adjustments (separate from penalties)", adj_html) + sec("people", "Participants", mem + unreach)
-            + sec("activity", "Recent admin activity", act_html) + sec("storage", "Storage", storage))
+            + sec("activity", "Recent admin activity", act_html) + sec("health", "Health &amp; backups", health_section(ctx)) + sec("storage", "Storage", storage))
     return ctx.page("Admin", body, "admin")
 
 
@@ -906,6 +1022,97 @@ def read_static(name):
     return result
 
 
+def parse_multipart(content_type: str, body: bytes) -> dict:
+    """Minimal, standard-library multipart/form-data reader: {field name: bytes}. Never writes to disk."""
+    if not content_type.lower().startswith("multipart/form-data") or "boundary=" not in content_type:
+        return {}
+    msg = BytesParser(policy=email.policy.HTTP).parsebytes(b"Content-Type: " + content_type.encode("latin-1", "ignore") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+    out = {}
+    if msg.is_multipart():
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if name and name not in out:
+                out[name] = part.get_payload(decode=True) or b""
+    return out
+
+
+def bests_panel(s, data, today):
+    """Personal records. A record set in the last few days is flagged NEW."""
+    items = bests.compute(s, data, today)
+    if not items:
+        return ""
+    cards = "".join(f'<div class="best{" fresh" if b["fresh"] else ""}"><div class="eyebrow">{q(b["label"])}{" <span class=chip>NEW</span>" if b["fresh"] else ""}</div>'
+                    f'<div class="best-v">{q(b["value"])}</div><div class="muted small">{q(b["detail"])}{(" · " + day_label(b["on"])) if b["on"] else ""}</div></div>' for b in items)
+    return f'<h3 class="h3 muted-h" style="margin-top:22px">Personal bests</h3><div class="best-grid reveal">{cards}</div>'
+
+
+def performance_section(ctx, pid, title="Performance"):
+    """Personal dashboard: rank history, points vs the cohort average, weekly gains, and how far the next place is."""
+    s = next((x for x in ctx.summaries if x.participant_id == pid), None)
+    data = perf.build(ctx.conn, ctx.session, ctx.summaries, pid, ctx.today) if s is not None else None
+    if data is None:
+        return ""
+    dates, n = data["dates"], data["n"]
+    labels = [str(d.day) for d in dates]
+    rank_tips = [f"{day_label(d)}: rank {r} of {n}" for d, r in zip(dates, data["ranks"])]
+    cmp_tips = [f"{day_label(d)}: {m} pts (average {a:.0f})" for d, m, a in zip(dates, data["points"], data["avg"])]
+    moved = data["moved"]
+    trend = (f"▲ up {moved}" if moved > 0 else f"▼ down {-moved}" if moved < 0 else "no change") + " in the last 7 days"
+    nxt = data["above"]
+    pass_note = (f'<div class="card soft push-note reveal"><div class="big">+{nxt["gap"] + 1}</div><div>points to pass <a href="{q(ctx.url("/participant/" + str(nxt["pid"])))}">{q(nxt["name"])}</a> '
+                 f'and move up. <span class="muted small">They are {nxt["gap"]} point{"s" if nxt["gap"] != 1 else ""} ahead.</span></div></div>') if nxt else \
+        '<div class="card soft push-note reveal"><div class="big">#1</div><div>Top of the leaderboard' + (f'. {q(data["below"]["name"])} is {data["below"]["gap"]} point{"s" if data["below"]["gap"] != 1 else ""} behind.' if data["below"] else ".") + "</div></div>"
+    mom = ""
+    if data["prev7"] is not None:
+        diff = data["last7"] - data["prev7"]
+        mom = f'{data["last7"]} pts in the last 7 days ({diff:+d} vs the 7 days before)'
+    else:
+        mom = f'{data["last7"]} pts in the last 7 days'
+    stats = stats_row([stat_item("Rank now", count(data["cur_rank"], 0, f"<small> of {n}</small>"), trend),
+                       stat_item("Best rank", count(data["best_rank"], 0), f"reached {day_label(data['best_date'])}"),
+                       stat_item("Vs the average", f'{data["vs_avg"]:+.0f}', "net points above/below the cohort average"),
+                       stat_item("Momentum", count(data["last7"]), mom)])
+    weeks = data["weeks"]
+    wbars = charts.bar_chart([w["gain"] for w in weeks], [f"{w['start'].day} {w['start']:%b}" for w in weeks],
+                             [f"{w['start'].day} {w['start']:%b}–{w['end'].day} {w['end']:%b}: {w['gain']:+d} pts, ended rank {w['rank']}" for w in weeks],
+                             "Bar chart of net points gained in each week", fmt=lambda v: f"{v:g}")
+    grid = ('<div class="grid g2">'
+            + chart_card("Rank history", f"Your place among {n} each day (higher is better; gold band = podium).", charts.rank_chart(data["ranks"], labels, rank_tips, f"Line chart of rank over time, now {data['cur_rank']} of {n}", n))
+            + chart_card("Points vs the average", "Cumulative net points.", charts.compare_chart(data["points"], data["avg"], labels, cmp_tips, "Line chart comparing net points with the cohort average"),
+                         '<div class="legend-inline"><span><i></i>You</span><span><i class="gold"></i>Cohort average</span></div>')
+            + "</div>")
+    weekly = f'<div class="grid g2" style="margin-top:16px">{chart_card("Points by week", "Net points gained in each Monday to Sunday week.", wbars)}<div>{pass_note}</div></div>'
+    return f'<section class="section"><div class="head"><h2 class="h2">{q(title)}</h2></div>{stats}{grid}{weekly}{bests_panel(s, data, ctx.today)}</section>'
+
+
+def page_me(ctx, user, csrf, notice="", error=""):
+    """The logged-in participant's own page: profile photo and today's interactive checklist. All numbers come from the same tables as the bot."""
+    s = ctx.session
+    member = s is not None and ppl.is_member(ctx.conn, s["id"], user["id"])
+    blocks = ""
+    if member:
+        now = datetime.combine(ctx.today, datetime.min.time(), tzinfo=config.TZ)
+        for d in targets.open_dates(s, now):
+            v = targets.get_view(ctx.conn, user["id"], s["id"], d)
+            can = d <= ctx.today and config.now() < reports.report_deadline(ctx.conn, d)
+            note = "Tap a task to tick or untick it." if can else ("You can tick tasks from this day on." if d > ctx.today else "This day is closed.")
+            blocks += web_me.checklist_block(v, "Today" if d == ctx.today else "Tomorrow", csrf, can and v is not None, note if v is not None else "")
+        if not blocks:
+            blocks = '<div class="card soft"><p class="muted">No open days right now.</p></div>'
+    else:
+        blocks = '<div class="card soft"><p class="muted">You are not enrolled in this session, so there are no targets to show.</p></div>'
+    mascot = ""
+    if member:
+        mine = next((x for x in ctx.summaries if x.participant_id == user["id"]), None)
+        today_view = targets.get_view(ctx.conn, user["id"], s["id"], ctx.today)
+        mascot = talking_doctor(doctor_state_for(mine, ctx.today) if mine else "welcome", 84,
+                                doctor_lines_me(user, today_view, perf.build(ctx.conn, s, ctx.summaries, user["id"], ctx.today), mine))
+    body = web_me.me_body(user, csrf, photos.photo_token(ctx.conn, user["id"]), blocks, ctx.url("/participant/" + str(user["id"])), notice, error, mascot)
+    if member:
+        body = body.replace('<section class="section" id="targets">', performance_section(ctx, user["id"], "My performance") + '<section class="section" id="targets">', 1)
+    return ctx.page("My space", body, "me")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "WinterArc"
     sys_version = ""
@@ -923,7 +1130,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", CSP)
-        self.send_header("Cache-Control", cache or ("no-store" if self.path.startswith("/admin") else "public, max-age=5"))
+        self.send_header("Cache-Control", cache or ("no-store" if self.path.startswith(("/admin", "/me", "/login", "/logout")) else "public, max-age=5"))
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
@@ -966,6 +1173,141 @@ class Handler(BaseHTTPRequestHandler):
     def _client(self):
         return self.headers.get("X-Forwarded-For", "").split(",")[0].strip() or self.client_address[0]
 
+    # ---------------------------------------------------------- participant accounts (Phase 3)
+    def _sid(self):
+        raw = self.headers.get("Cookie", "")
+        if not raw:
+            return None
+        try:
+            jar = SimpleCookie(raw)
+        except Exception:  # noqa: BLE001
+            return None
+        return jar["wa_user"].value if "wa_user" in jar else None
+
+    def _user_cookie(self, value, max_age):
+        return ("Set-Cookie", f"wa_user={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}" + ("; Secure" if self._secure() else ""))
+
+    def _current_user(self, conn):
+        sid = self._sid()
+        return (sid, webauth.lookup(conn, sid)) if sid else (None, None)
+
+    def _same_origin(self):
+        """State-changing requests must come from this site (the SameSite=Strict cookie already blocks cross-site posts; this is a second layer)."""
+        origin = self.headers.get("Origin")
+        # Browsers send "Origin: null" for same-site form posts because every page sets Referrer-Policy: no-referrer (which keeps the login
+        # token out of Referer headers). "null" is therefore accepted; the real protection is the SameSite=Strict cookie + the CSRF token.
+        return not origin or origin == "null" or urlparse(origin).netloc == self.headers.get("Host", "")
+
+    @contextlib.contextmanager
+    def _write(self):
+        """A writable connection for participant actions. On Turso it is the one shared connection (never closed here)."""
+        conn = db.connect(self.server.cfg.db_path)
+        try:
+            yield conn
+        finally:
+            if not db.is_remote():
+                conn.close()
+
+    def _avatar(self, cfg, token, head_only):
+        conn = None
+        try:
+            conn = open_ro(cfg.db_path)
+            row = media.get_by_token(conn, token)
+            if not photos.is_public_avatar(conn, row):
+                return self._send(404, "Not found", "text/plain", head_only=head_only)
+            return self._send(200, media.decode(row), row["mime"], head_only=head_only, cache="public, max-age=3600",
+                              headers=(("Content-Disposition", "inline; filename=avatar.jpg"), ("Cross-Origin-Resource-Policy", "same-origin")))
+        except (dbconn.DatabaseUnavailable, sqlite3.Error):
+            return self._send(503, "Temporarily unavailable", "text/plain", head_only=head_only)
+        finally:
+            if conn is not None and not db.is_remote():
+                conn.close()
+
+    def _me_page(self, cfg, user, csrf, status=200, notice="", error="", query=None):
+        ctx = Ctx(cfg, query or {})
+        try:
+            return self._send(status, page_me(ctx, user, csrf, notice, error))
+        finally:
+            ctx.close()
+
+    def _post_participant(self, path):
+        cfg = self.server.cfg
+        if not self._same_origin():
+            return self._send(403, error_page(None, 403, "Request blocked", "That request did not come from this website."))
+        limit = media.MAX_UPLOAD_BYTES + 65536 if path == "/me/photo" else 4096
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > limit:
+            self.close_connection = True
+            return self._send(413, error_page(None, 413, "Too large", "That upload is too large. Pictures must be under 5 MB."))
+        body = self.rfile.read(length)
+        ctype = self.headers.get("Content-Type", "")
+        if ctype.lower().startswith("multipart/form-data"):
+            form = parse_multipart(ctype, body)
+        else:
+            form = {k: v[0].encode() for k, v in parse_qs(body.decode("utf-8", "ignore")).items()}
+        field = lambda name: form.get(name, b"").decode("utf-8", "ignore").strip()  # noqa: E731
+        ip, now = self._client(), time.time()
+        if path == "/login":
+            with _attempts_lock:  # at most 10 login attempts per IP per 5 minutes
+                tries = [t for t in _attempts.get("u:" + ip, []) if now - t < 300]
+                _attempts["u:" + ip] = tries
+                if len(tries) >= 10:
+                    return self._send(429, self._login_html(cfg, "bad", "", "Too many attempts. Please wait a few minutes."))
+                tries.append(now)
+            with self._write() as w:
+                res = webauth.redeem(w, field("t"))
+            if res is None:
+                return self._send(400, self._login_html(cfg, "bad", ""))
+            sid, _csrf, _pid = res
+            return self._send(303, "", headers=[("Location", "/me"), self._user_cookie(sid, 14 * 86400)])
+        sid = self._sid()
+        conn = open_ro(cfg.db_path)
+        try:
+            user = webauth.lookup(conn, sid) if sid else None
+        finally:
+            if not db.is_remote():
+                conn.close()
+        if user is None:
+            return self._send(401, self._login_html(cfg, "none", "", "Your session has ended. Log in again with a new link."), headers=[self._user_cookie("", 0)])
+        if not webauth.csrf_ok(user["csrf"], field("csrf")):
+            return self._send(403, error_page(None, 403, "Request blocked", "The form was out of date. Go back, reload the page and try again."))
+        csrf = user["csrf"]
+        try:
+            with self._write() as w:
+                if path == "/logout":
+                    webauth.logout(w, sid)
+                    return self._send(303, "", headers=[("Location", "/"), self._user_cookie("", 0)])
+                if path == "/me/logout-all":
+                    webauth.logout_everywhere(w, user["id"])
+                    return self._send(303, "", headers=[("Location", "/login"), self._user_cookie("", 0)])
+                if path == "/me/photo":
+                    photos.set_photo(w, user, form.get("photo", b""), "website", actor_id=user["telegram_user_id"] or 0)
+                    return self._send(303, "", headers=[("Location", "/me?n=photo")])
+                if path == "/me/photo/remove":
+                    photos.remove_photo(w, user, "website", actor_id=user["telegram_user_id"] or 0)
+                    return self._send(303, "", headers=[("Location", "/me?n=photo_removed")])
+                if path == "/me/tick":
+                    item = field("item")
+                    if not item.isdigit():
+                        raise ValidationError("That task was not found.")
+                    with db.transaction(w):
+                        targets.toggle_item(w, user["id"], int(item))
+                    return self._send(303, "", headers=[("Location", "/me?n=tick#targets")])
+        except ValidationError as e:
+            return self._me_page(cfg, user, csrf, 400, error=str(e))
+        return self._send(404, "Not found", "text/plain")
+
+    def _login_html(self, cfg, state, token, message=""):
+        ctx = Ctx(cfg, {})
+        try:
+            body = web_me.login_page(state, token, message)
+            return ctx.page("Log in", body, "me") if ctx.session is not None else layout("Log in", body, "me")
+        finally:
+            ctx.close()
+
     def do_HEAD(self):
         self.do_GET(head_only=True)
 
@@ -999,6 +1341,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(path[8:], head_only)
             if path.startswith("/media/") and path.endswith(".jpg"):
                 return self._media(cfg, path[7:-4], head_only)
+            if path.startswith("/avatar/") and path.endswith(".jpg"):
+                return self._avatar(cfg, path[8:-4], head_only)
             ctx = Ctx(cfg, query)
             try:
                 if ctx.session is None:
@@ -1031,6 +1375,17 @@ class Handler(BaseHTTPRequestHandler):
                     html = page_participant(ctx, int(path[13:]))
                     if html is None:
                         return self._send(404, error_page(ctx, 404, "Participant not found", "That participant is not part of this session."), head_only=head_only)
+                elif path == "/gallery":
+                    html = page_gallery(ctx)
+                elif path == "/login":
+                    tok = one("t")
+                    state = "none" if not tok else ("ok" if webauth.token_state(ctx.conn, tok) == "ok" else "bad")
+                    html = ctx.page("Log in", web_me.login_page(state, tok), "me")
+                elif path == "/me":
+                    sid, user = self._current_user(ctx.conn)
+                    if user is None:
+                        return self._send(302, "", headers=[("Location", "/login")], head_only=head_only)
+                    html = page_me(ctx, user, user["csrf"], web_me.NOTICES.get(one("n"), ""))
                 elif path == "/admin/login":
                     html = page_login(ctx)
                 elif path == "/admin":
@@ -1063,6 +1418,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.rstrip("/")
         cfg = self.server.cfg
         try:
+            if path in ("/login", "/logout") or path.startswith("/me/"):
+                return self._post_participant(path)
             length = min(int(self.headers.get("Content-Length", "0") or 0), 2048)
             form = parse_qs(self.rfile.read(length).decode("utf-8", "ignore"))
             if path == "/admin/logout":

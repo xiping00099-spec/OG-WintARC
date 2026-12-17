@@ -39,7 +39,7 @@ def test_nothing_about_the_creator_is_invented_and_the_only_external_link_is_tel
     # the new sections only describe the project: every internal link is a real page of this site
     for href in re.findall(r'<a href="(/[^"]*)"', html):
         path = href.split("?")[0]
-        assert path in ("/", "/leaderboard", "/calendar", "/streaks", "/stats", "/sessions", "/ranks", "/participants", "/about", "/settings", "/admin", "/session"), href
+        assert path in ("/", "/leaderboard", "/calendar", "/streaks", "/stats", "/sessions", "/ranks", "/participants", "/about", "/settings", "/admin", "/session", "/me", "/gallery"), href
         assert get(site.base + href)[0] in (200, 302)  # /admin redirects visitors to its login page
 
 
