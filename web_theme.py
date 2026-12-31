@@ -10,10 +10,18 @@ import reports
 from web_doctor import doctor
 from web_theme_base import q
 
+from web_companions import companions
+
 STATIC_DIR = Path(__file__).resolve().parent / "web_static"
 STATIC_FILES = {"app.css": "text/css; charset=utf-8", "app.js": "application/javascript; charset=utf-8",
                 "boot.js": "application/javascript; charset=utf-8", "creator.css": "text/css; charset=utf-8", "creator.js": "application/javascript; charset=utf-8",
-                "arc-latin.woff": "font/woff"}
+                "arc-latin.woff": "font/woff", "phoenix.js": "application/javascript; charset=utf-8", "phoenix.mp4": "video/mp4", "phoenix-still.webp": "image/webp",
+                "themes.css": "text/css; charset=utf-8",
+                "companions.css": "text/css; charset=utf-8", "companions.js": "application/javascript; charset=utf-8",
+                "podium.css": "text/css; charset=utf-8", "ranks.css": "text/css; charset=utf-8", "ranks.js": "application/javascript; charset=utf-8", "podium.js": "application/javascript; charset=utf-8",
+                "hours.css": "text/css; charset=utf-8", "hours.js": "application/javascript; charset=utf-8",
+                "finish.css": "text/css; charset=utf-8", "finish.js": "application/javascript; charset=utf-8", "quality.css": "text/css; charset=utf-8", "mobile.css": "text/css; charset=utf-8",
+                "streaks.css": "text/css; charset=utf-8", "streaks.js": "application/javascript; charset=utf-8"}
 _version_cache = {}
 
 
@@ -97,7 +105,7 @@ def layout(title, body, active, session=None, url=lambda p, **k: p, sessions=(),
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#09060f"><meta name="color-scheme" content="dark">
 <title>{q(title)} · {q(creator["project"])}</title><link rel="icon" href="{FAVICON}">
-<link rel="stylesheet" href="/static/app.css?v={v}"><script src="/static/boot.js?v={v}"></script><script src="/static/app.js?v={v}" defer></script>{head_extra}</head>
+<link rel="stylesheet" href="/static/app.css?v={v}"><script src="/static/boot.js?v={v}"></script><script src="/static/app.js?v={v}" defer></script><script src="/static/phoenix.js?v={v}" defer></script>{head_extra}<link rel="stylesheet" href="/static/themes.css?v={v}"><link rel="stylesheet" href="/static/companions.css?v={v}"><script src="/static/companions.js?v={v}" defer></script><link rel="stylesheet" href="/static/podium.css?v={v}"><script src="/static/podium.js?v={v}" defer></script><link rel="stylesheet" href="/static/ranks.css?v={v}"><script src="/static/ranks.js?v={v}" defer></script><link rel="stylesheet" href="/static/hours.css?v={v}"><script src="/static/hours.js?v={v}" defer></script><link rel="stylesheet" href="/static/streaks.css?v={v}"><script src="/static/streaks.js?v={v}" defer></script><link rel="stylesheet" href="/static/finish.css?v={v}"><script src="/static/finish.js?v={v}" defer></script><link rel="stylesheet" href="/static/quality.css?v={v}"><link rel="stylesheet" href="/static/mobile.css?v={v}"></head>
 <body><a class="skip" href="#main">Skip to content</a>
 {intro_scene(session)}
 <header class="site-header"><div class="bar"><a class="brand" href="{q(url('/'))}" aria-label="Winter Arc home"><i></i>{q(creator["project"])}</a>
@@ -111,7 +119,7 @@ def layout(title, body, active, session=None, url=lambda p, **k: p, sessions=(),
 <div class="busy" role="status" aria-live="polite">{doctor("loading", 34, decorative=True)}<span>Loading…</span></div>
 <dialog id="confirm" class="dlg" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title">Are you sure?</h2><p></p>
 <div class="btn-row"><button class="btn ghost" value="cancel">Cancel</button><button class="btn" value="ok">Confirm</button></div></form></dialog>
-{foot_extra}</body></html>"""
+{companions(active)}{foot_extra}</body></html>"""
 
 
 # ------------------------------------------------------------------ building blocks

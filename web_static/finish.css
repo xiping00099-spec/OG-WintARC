@@ -1,0 +1,40 @@
+/* Phase 5 part 7 - site-wide finish. Uses theme tokens only, so all four themes apply. */
+:root{--hair:color-mix(in srgb,var(--gold) 34%,transparent)}
+main,main .grid>*,main .section{min-width:0}
+.h2{display:flex;align-items:center;gap:14px}
+.head .h2::after{content:"";width:56px;height:1px;background:linear-gradient(90deg,var(--hair),transparent)}
+.hero{position:relative;border-bottom:1px solid var(--line);margin-bottom:32px}
+.hero .h1{font-size:clamp(2.4rem,7vw,4.6rem);line-height:1.02;letter-spacing:-.02em}
+
+.stat .v{font-variant-numeric:tabular-nums}
+.card{border:1px solid var(--line)}
+.card.interactive{transition:border-color .2s,transform .2s}.card.interactive:hover{transform:translateY(-2px)}
+.tbl tbody tr:hover{background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.tbl td{font-variant-numeric:tabular-nums}
+.meter,.progress .meter{height:8px;border-radius:9px;overflow:hidden}
+.ck-btn{border-radius:10px;transition:background .2s}.ck-btn:hover{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.avatar{border:2px solid var(--hair);box-shadow:0 0 0 2px var(--bg)}
+.person>.avatar{width:88px;height:88px;box-shadow:0 0 0 3px var(--bg),0 0 0 4px var(--hair)}
+.chart .dot{transition:r .15s}.chart .hit:hover+.dot,.chart .hit:focus+.dot{r:6px}
+.session-card{position:relative;border-left:3px solid var(--hair)}
+.login{max-width:420px;margin:6vh auto;padding:32px 24px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);text-align:center;box-shadow:var(--shadow)}
+.login .form-row{flex-direction:column;align-items:stretch}.login input{min-height:46px}
+.notice{border-left:3px solid var(--accent-text);text-align:left}.notice.bad{border-left-color:#e5636b}
+.empty{text-align:center;border:1px dashed var(--line-2);padding:32px 20px}
+.ms{position:relative}.ms.on{box-shadow:inset 0 0 0 1px var(--hair)}
+.ms.locked{border-style:dashed;color:var(--muted)}.ms.locked b::after{content:" (locked)";font-weight:400;font-size:.8em}
+.filters{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}.filters button[aria-pressed=true]{border-color:var(--accent-text)}
+.timeline{list-style:none;margin:0;padding:20px}
+.timeline li{display:flex;gap:16px;position:relative;padding-bottom:22px}.timeline li:last-child{padding-bottom:0}
+.timeline li:not(:last-child)::before{content:"";position:absolute;left:19px;top:40px;bottom:0;width:2px;background:var(--line-2)}
+.timeline i{flex:none;width:40px;height:40px;display:grid;place-items:center;transform:rotate(45deg) scale(.8);border:2px solid var(--rk);background:var(--surface);font-style:normal;font-weight:700}
+.timeline i{font-size:0}.timeline i::after{content:"";width:12px;height:12px;background:var(--rk)}
+.timeline b{display:block}.timeline span{color:var(--muted);font-size:.86rem}
+.offline{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:60;padding:10px 16px;border-radius:10px;background:var(--surface);border:1px solid #e5636b;width:max-content;max-width:90vw}
+@media(max-width:600px){.person{flex-wrap:wrap}.card.pad-0 .tbl th,.card.pad-0 .tbl td{padding:9px 8px}}
+/* twelve nav items: wrap to a second line on mid-size screens instead of pushing tools off screen */
+@media(min-width:861px) and (max-width:1320px){
+.site-header .bar{flex-wrap:wrap;height:auto;row-gap:4px}
+.site-header .tools{margin-left:auto}
+.site-header .nav{order:3;flex:1 0 100%;flex-wrap:wrap;justify-content:center}
+.site-header .nav a{padding-inline:9px}}

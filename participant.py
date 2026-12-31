@@ -14,6 +14,8 @@ import dbconn
 import participants as ppl
 import reports
 import scoring
+import streak_badges
+import study_hours
 import tg
 from utils import ValidationError, esc, fmt_minutes, parse_count, parse_duration, clean_text, fmt_hours
 
@@ -156,6 +158,32 @@ def _achievements_text(conn, session, me, s):
     return "\n".join(lines)
 
 
+_HOUR_ICONS = ("👣", "🔥", "🌊", "⏳", "📖", "🧭", "🎓", "👑", "🚩", "🌟")
+_STREAK_ICONS = ("✨", "🔁", "🛡", "⚙️", "🌙", "⚔️", "⚡", "♾", "🔱", "🏆")
+
+
+def _titles_text(conn, session, s):
+    """All study-hour and streak titles (lifetime), locked and unlocked, with progress."""
+    hours = study_hours.for_participant(conn, s.participant_id)
+    streaks = streak_badges.for_participant(conn, session, s, config.today())
+    lines = [f"⏱ <b>Study-hour titles</b> (lifetime) {hours['count']}/{len(hours['items'])}",
+             "<i>Verified study hours in total, across every session.</i>"]
+    for icon, m in zip(_HOUR_ICONS, hours["items"]):
+        state = (f"✅ {m['unlocked_on'].strftime('%d %b %Y')}" if m["unlocked_on"]
+                 else f"🔒 {m['pct']}%, {fmt_minutes(m['remaining'])} to go")
+        lines.append(f"{icon} <b>{esc(m['title'])}</b>: study {m['hours']:,} h · {state}")
+    lines += ["", f"🔥 <b>Streak titles</b> (lifetime) {streaks['count']}/{len(streaks['items'])}",
+              f"<i>Consecutive days across sessions. Lifetime streak now {streaks['current']}, best {streaks['longest']}; "
+              f"this session {streaks['session_current']}.</i>"]
+    for icon, a in zip(_STREAK_ICONS, streaks["items"]):
+        state = (f"✅ {a['unlocked_on'].strftime('%d %b %Y')}" if a["unlocked_on"]
+                 else f"🔒 {a['pct']}%, {a['have']}/{a['days']} days")
+        lines.append(f"{icon} <b>{esc(a['title'])}</b>: {a['days']} days in a row · {state}")
+    if streaks["uncovered_days"]:
+        lines.append("<i>Days outside any session you belong to have no record, so the streak does not carry over them.</i>")
+    return "\n".join(lines)
+
+
 async def achievements_cmd(update, context):
     await _answer(update)
     conn, session, me = _context(update, context)
@@ -164,7 +192,12 @@ async def achievements_cmd(update, context):
     s = reports.get_summary(conn, session, me["id"], config.today())
     if s is None:
         return await tg.reply(update, "You are not enrolled in the current session. Use /register.")
-    await tg.reply(update, _achievements_text(conn, session, me, s), tg.kb([[("🏆 Rank ladder", "u:ranks"), ("🏠 Menu", "u:menu")]]))
+    text, titles = _achievements_text(conn, session, me, s), _titles_text(conn, session, s)
+    buttons = tg.kb([[("🏆 Rank ladder", "u:ranks"), ("🏠 Menu", "u:menu")]])
+    if len(text) + len(titles) < 3900:  # Telegram refuses messages over 4096 characters
+        return await tg.reply(update, f"{text}\n\n{titles}", buttons)
+    await tg.reply(update, text)
+    await tg.reply(update, titles, buttons)
 
 
 async def ranks_cmd(update, context):
@@ -184,7 +217,7 @@ async def ranks_cmd(update, context):
 
 # ----------------------------------------------------------------- read-only views
 def _status_emoji(st):
-    return {"GREEN": "🟩", "HALF": "🟨", "RED": "🟥", "PENDING": "🟧", "HEALTH": "🟦", "EMPTY": "⬜"}[st]
+    return {"GREEN": "🟩", "HALF": "🟨", "RED": "🟥", "PENDING": "🟧", "HEALTH": "🟦", "HOLIDAY": "🩶", "EMPTY": "⬜"}[st]
 
 
 async def profile(update, context):
@@ -253,7 +286,7 @@ async def history(update, context):
     rows = ["".join(cells[i:i + 10]) for i in range(0, len(cells), 10)]
     text = ("📅 <b>Your history</b>\n" + "\n".join(f"Day {i * 10 + 1}-{min((i + 1) * 10, len(cells))}: {r}"
                                                   for i, r in enumerate(rows)) +
-            "\n\n🟩 full  🟨 partial  🟥 failed  🟧 pending  🟦 health  ⬜ no record  🧊 streak frozen (the day itself still counts as missed)")
+            "\n\n🟩 full  🟨 partial  🟥 failed  🟧 pending  🟦 health  🩶 holiday  ⬜ no record  🧊 streak frozen (the day itself still counts as missed)")
     await tg.reply(update, text, tg.kb([[("🏠 Menu", "u:menu")]]))
 
 
@@ -277,7 +310,8 @@ async def rules(update, context):
             f"• Health day: " + (f"−{r.penalty_health}" if r.health_penalty_confirmed else "recorded separately, no deduction") +
             f"\n• Missing report: the day is marked RED automatically (−{r.penalty_wasted}). A rejected report is also RED (−{r.penalty_wasted}), never doubled.\n"
             f"\n<b>Reports</b> for a day are accepted until <b>{reports.report_deadline_time(conn).strftime('%H:%M')} IST on the next day</b>. "
-            "<b>Half green</b> days keep your streak alive; a red or missing day breaks it.\n"
+            "<b>Half green</b> days keep your streak alive; a red or missing day breaks it. Health-excused days and declared holidays never break it (and do not add to it).\n"
+            "<b>Holidays</b> show grey and carry no penalty; approved reports still earn points.\n"
             f"\n<b>Streak Freeze</b>: every {db.get_setting(conn, 'freeze_every', '7')} eligible days in a row earns one. A freeze automatically saves your streak "
             "for ONE missed day; it never turns that day green, never removes its penalty, and cannot cover two days in a row. See /achievements.\n"
             "<b>Milestones</b> give bonus points for total study hours and streaks (they restart every session); lifetime milestones and badges are permanent. "

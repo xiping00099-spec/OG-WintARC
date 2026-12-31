@@ -20,9 +20,11 @@ import achievements
 import announcements
 import deadlines
 import integrity
+import notices
 import targets as checklists
 import participants as ppl
 import reports
+import holidays
 import tg
 import webauth
 from utils import esc
@@ -47,7 +49,11 @@ def claim(conn, key, participant_id) -> bool:
 async def _send_once(conn, bot, key, participant_id, chat_id, text):
     if not claim(conn, key, participant_id):
         return None
-    status = await tg.safe_send(bot, chat_id, text)
+    try:
+        status = await tg.safe_send(bot, chat_id, text)
+    except Exception:  # noqa: BLE001 - an unexpected delivery error must not abort the job that is sending
+        log.exception("Send failed (%s)", key)
+        status = "error"
     conn.execute("UPDATE reminders_sent SET status=? WHERE key=?", (status, key))
     await asyncio.sleep(0.05)  # stay far below Telegram's flood limits
     return status
@@ -84,7 +90,7 @@ async def run_due(conn, bot, admin_ids, now=None):
                     if now <= reports.target_deadline(session, today) and not checklists.has_any_target(conn, m["id"], sid, today):
                         text = f"🎯 Good morning! Set today's targets before {session['target_deadline']} IST: /target (a list of tasks and/or a picture)"
                 elif kind == "evening":
-                    if reports.get_report(conn, m["id"], sid, today) is None:
+                    if not holidays.is_holiday(conn, today) and reports.get_report(conn, m["id"], sid, today) is None:
                         text = "📝 Evening check-in: you haven't submitted today's report yet. Send /report"
                 elif kind == "correction":
                     n = conn.execute("SELECT COUNT(*) FROM daily_reports WHERE participant_id=? AND session_id=? "
@@ -189,7 +195,7 @@ async def run_achievement_jobs(conn, bot, admin_ids, now=None):
                 out["milestones"] += len(awards)
             for a in awards:
                 achievements.mark_award_notified(conn, a["id"])
-        for ev in achievements.unnotified_freeze_events(conn, sid):
+        for ev in (achievements.unnotified_freeze_events(conn, session["id"]) if session is not None else []):
             if ev["telegram_user_id"]:
                 d = date.fromisoformat(ev["event_date"])
                 text = (f"❄️ <b>Streak Freeze earned</b>\nYou completed {db.get_setting(conn, 'freeze_every', '7')} eligible days in a row. If you miss a day, "
@@ -268,6 +274,10 @@ async def tick(context):
         await run_achievement_jobs(conn, context.bot, cfg.admin_ids)
     except Exception:  # noqa: BLE001
         log.exception("Achievement job failed (it will retry on the next tick)")
+    try:
+        await notices.run(conn, context.bot)                   # rank-up and title messages; reads only, never blocks the rest
+    except Exception:  # noqa: BLE001
+        log.exception("Notice job failed (it will retry on the next tick)")
     try:
         integrity.beat(conn)                                   # proof of life for the health monitor (one tiny write every few minutes)
     except Exception:  # noqa: BLE001

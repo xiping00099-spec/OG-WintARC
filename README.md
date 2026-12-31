@@ -14,6 +14,7 @@ run.py                 entry point:  python run.py   (bot + website; RUN_MODE=we
 winter_arc_bot.py      old launcher name, still works (calls run.py)
 config.py              environment variables, validation, clock helpers, CREATOR credit (single place), deploy warnings
 bot.py                 Telegram application wiring, logging with token redaction, startup message to admins
+notices.py             private Telegram notices for rank upgrades and titles
 database.py            SQLite schema, versioned migrations (backup first), transactions, audit log, confirmation tokens
 scoring.py             the only place with point / rounding / status / streak rules (pure functions)
 reports.py             targets, reports, edit history, penalties, statistics (single source of truth)
@@ -103,9 +104,9 @@ Sessions: `/newsession 3 2026-12-01 2026-12-31 copy` creates Session 3 (rules co
 Any page accepts `?s=<session id>`. **Design:** light theme by default with an optional dark theme, remembered per browser; opening scene "The Study Sanctuary" (pull the cord; Skip / Enter buttons; first visit only; replay in Settings); animations respect the device's reduced-motion setting. **Creator credit:** edit `CREATOR` in `config.py` (the only place). **Security:** the website opens the database with `PRAGMA query_only` (cannot change records), escapes all output, sends a strict Content-Security-Policy (scripts only from this site), rate-limits admin login (5 tries / 5 min per address), uses `HttpOnly`/`SameSite=Strict` (+`Secure` behind HTTPS) cookies and never shows notes or Telegram IDs publicly.
 
 ## 8. Database safety & backups
-* The schema version is stored in `PRAGMA user_version`; on start the bot migrates automatically and **copies the database to `BACKUP_DIR` first**. The old single-session tables are converted in place and kept as `legacy_p` / `legacy_l`. Nothing in this project resets or deletes the database.
+* The schema version (currently 6) is stored in `PRAGMA user_version` for a local file and in `bot_settings.schema_version` on Turso; on start the bot migrates automatically and **copies the database to `BACKUP_DIR` first**. The old single-session tables are converted in place and kept as `legacy_p` / `legacy_l`. Nothing in this project resets or deletes the database.
 * Backups: `/backup` sends the database file to the admin in Telegram; a nightly copy (03:00 IST, newest 14) is written to `BACKUP_DIR`; the website's Admin page and `/export` give an XLSX export.
-* Restore: stop the app, put a backup file in place of `DB_PATH`, start the app (needs shell/disk access; there is no restore command yet).
+* Restore: `python tools/restore_backup.py FILE` (see `BACKUP-RESTORE.md`).
 * **Where the database lives matters** — see `PERSISTENCE.md`. With `TURSO_*` set, bot, website, admin panel and scheduler all use ONE shared Turso connection (`dbconn.py`); without it the local SQLite file is used exactly as before. If Turso is configured but unreachable the app stops instead of creating a local database.
 * Off-site backups: a compressed snapshot goes to the private backup group when due (default every 24 h, catching up after a sleep). Restoring: `BACKUP-RESTORE.md`.
 

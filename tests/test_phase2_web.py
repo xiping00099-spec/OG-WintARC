@@ -28,6 +28,7 @@ def start_session3(conn, session, people):
 
 def test_website_follows_the_active_session_without_code_changes(site, conn, session):
     assert "Session 02" in text(get(site.base + "/"))
+    conn.execute("UPDATE rank_defs SET min_points=40 WHERE key='disciplined'")  # so session 2 holds a rank above Initiate
     sid = start_session3(conn, session, site.people)
     home = text(get(site.base + "/"))
     assert "Session 03" in home and "Session 02" not in home.split("</header>")[0] or "Session 03" in home

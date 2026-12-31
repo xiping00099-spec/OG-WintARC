@@ -24,6 +24,7 @@ RED = (240, 97, 109)
 AMBER = (245, 158, 11)
 HEALTH_BLUE = (96, 165, 250)
 OUTLINE = (88, 74, 125)
+HOLIDAY_GREY = (148, 154, 166)
 
 FONT_DIR = Path(__file__).resolve().parent / "fonts"
 _REGULAR = ["DejaVuSans.ttf", "NotoSans-Regular.ttf", "LiberationSans-Regular.ttf", "Arial.ttf", "arial.ttf",
@@ -85,6 +86,8 @@ def draw_status_square(d: ImageDraw.ImageDraw, box, status, scale=1.0, dim=False
         d.rounded_rectangle(box, r, fill=RED)
     elif status == scoring.PENDING:
         d.rounded_rectangle(box, r, fill=AMBER)
+    elif status == scoring.HOLIDAY:
+        d.rounded_rectangle(box, r, fill=HOLIDAY_GREY)
     elif status == scoring.HEALTH:
         d.rounded_rectangle(box, r, fill=HEALTH_BLUE)
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2

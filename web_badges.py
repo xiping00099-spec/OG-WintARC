@@ -16,7 +16,27 @@ _GLYPH = {
     "elite": '<path d="M12 3l8 9-8 9-8-9z"/><path d="M4 12h16"/>',
     "legend": '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
     "arcane": '<circle cx="12" cy="12" r="9"/><path d="M12 5.5l5.6 9.7H6.4z"/><path d="M12 18.5L6.4 8.8h11.2z"/>',
+    "ascendant": '<path d="M12 21V5M7 10l5-6 5 6"/><path d="M3 15c4 0 6 2 9 6 3-4 5-6 9-6"/>',
+    "vanguard": '<path d="M12 2l4 9-4 3-4-3z"/><path d="M3 7l5 9 4 6 4-6 5-9"/>',
+    "sovereign": '<path d="M4 17L3 6l5 4 4-7 4 7 5-4-1 11z"/><path d="M5 21h14"/>',
+    "mythic": '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><path d="M12 8l2.5 4-2.5 4-2.5-4z" fill="currentColor"/>',
+    "eternal": '<path d="M12 12c-2-3-3.500-4-5.500-4a4 4 0 0 0 0 8c2 0 3.500-1 5.500-4s3.500-4 5.500-4a4 4 0 0 1 0 8c-2 0-3.500-1-5.500-4z"/><path d="M12 2v3M12 19v3"/>',
+    "transcendent": '<path d="M12 1l2.500 8.500L23 12l-8.500 2.500L12 23l-2.500-8.500L1 12l8.500-2.500z"/><path d="M5 5l3 3M19 5l-3 3M5 19l3-3M19 19l-3-3"/><circle cx="12" cy="12" r="2" fill="currentColor"/>',
 }
+RANK_ORDER = ("initiate", "disciplined", "warrior", "elite", "legend", "arcane", "ascendant", "vanguard", "sovereign", "mythic", "eternal", "transcendent")
+
+
+def tier(key):
+    """1-12: drives how ornate a rank looks. Purely visual; points decide the rank."""
+    return RANK_ORDER.index(key) + 1 if key in RANK_ORDER else 1
+
+
+def emblem(key, color, size=72):
+    """The insignia inside a frame that grows richer every three tiers."""
+    t = tier(key)
+    return (f'<span class="emblem g{(t - 1) // 3 + 1}" data-rank="{q(key)}" style="--rk:{q(color_of(color))};--es:{size}px">'
+            f'{insignia(key, color, size * 55 // 100)}</span>')
+
 _FALLBACK = '<circle cx="12" cy="12" r="8"/>'
 
 
@@ -26,14 +46,14 @@ def color_of(value, default="#a78bfa"):
 
 def insignia(key, color, size=20):
     glyph = _GLYPH.get(key, _FALLBACK)
-    return (f'<svg class="insignia" viewBox="0 0 24 24" width="{size}" height="{size}" fill="none" stroke="{q(color_of(color))}" stroke-width="1.7" '
+    return (f'<svg class="insignia" style="color:{q(color_of(color))}" viewBox="0 0 24 24" width="{size}" height="{size}" fill="none" stroke="{q(color_of(color))}" stroke-width="1.7" '
             f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">{glyph}</svg>')
 
 
 def rank_chip(rank, compact=False):
     """`rank` is a rank_defs row (key, name, color)."""
     col = color_of(rank["color"])
-    return (f'<span class="rank-chip{" compact" if compact else ""}" style="--rk:{q(col)}" title="Rank: {q(rank["name"])}">'
+    return (f'<span data-g="{(tier(rank["key"]) - 1) // 3 + 1}" class="rank-chip{" compact" if compact else ""}" style="--rk:{q(col)}" title="Rank: {q(rank["name"])}">'
             f'{insignia(rank["key"], col, 14 if compact else 18)}<b>{q(rank["name"])}</b></span>')
 
 

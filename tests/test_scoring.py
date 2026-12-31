@@ -93,6 +93,6 @@ def test_future_days_are_ignored():
     assert compute_streaks(s, D(2026, 11, 1), D(2026, 11, 30), D(2026, 10, 1)) == (0, 0)
 
 
-def test_health_day_ends_streak_by_policy():
+def test_health_day_neither_counts_nor_breaks():
     s = seq(G, G, scoring.HEALTH, G)
-    assert compute_streaks(s, D(2026, 11, 1), D(2026, 11, 30), D(2026, 11, 5)) == (1, 2)
+    assert compute_streaks(s, D(2026, 11, 1), D(2026, 11, 30), D(2026, 11, 5)) == (3, 3)

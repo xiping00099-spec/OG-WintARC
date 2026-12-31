@@ -1,0 +1,55 @@
+/* Phase 5, part 3: podium and leaderboard. Loaded after themes.css. Animates transform/opacity only. */
+.podium{--av:88px;--orb:34px;padding-top:22px;isolation:isolate}
+.pod.gold{--m:#d9b45a;--hi:#fff0b8;--lo:#8a6414}.pod.silver{--m:#b7bdd1;--hi:#fbfcff;--lo:#62687e}.pod.bronze{--m:#c9804f;--hi:#ffd2ac;--lo:#77401f}
+.pod.p1,.pod.p2{--av:68px;--orb:28px}
+.pod{position:relative}
+.pod .pod-who,.pod .pod-who:hover{transform:none;opacity:1;transition:none}
+.pod .crown{position:static;transform:none;color:var(--m);font-size:1.5rem;height:26px;animation:none}
+.pod .pod-av{margin:calc(var(--orb) + 6px);background:linear-gradient(135deg,var(--hi),var(--m) 50%,var(--lo));box-shadow:0 0 22px color-mix(in srgb,var(--m) 55%,transparent);animation:none}
+.pod .pod-av .avatar{width:var(--av);height:var(--av);position:relative;z-index:1}
+.pod-ring{position:absolute;inset:-5px;border-radius:50%;background:conic-gradient(transparent,var(--hi),transparent 30%,var(--m) 55%,transparent 75%);
+  -webkit-mask:radial-gradient(farthest-side,#0000 calc(100% - 3px),#000 0);mask:radial-gradient(farthest-side,#0000 calc(100% - 3px),#000 0);animation:pdSpin 6s linear infinite;pointer-events:none}
+.pod.silver .pod-ring{animation-duration:8s;animation-direction:reverse}.pod.bronze .pod-ring{animation-duration:10s}
+/* orbit: the circle passes outside the photo, inside the margin reserved above, so it never reaches the name */
+.orbit{position:absolute;inset:calc(var(--orb) / -2 - 6px);pointer-events:none;z-index:2}
+.orb{position:absolute;inset:0;transform:rotate(var(--a));animation:pdOrbit var(--t) linear infinite}
+.orb>span{position:absolute;left:50%;top:0;width:var(--orb);height:var(--orb);margin:calc(var(--orb) / -2) 0 0 calc(var(--orb) / -2);transform:rotate(calc(-1 * var(--a)));animation:pdUpright var(--t) linear infinite}
+.orb svg{width:100%;height:100%;display:block;filter:drop-shadow(0 0 5px var(--m))}
+.pod.gold{--t:16s}.pod.silver{--t:20s}.pod.bronze{--t:24s}
+.pod .pod-name{color:var(--ink);text-shadow:0 0 14px var(--m),0 0 3px color-mix(in srgb,var(--m) 60%,transparent)}
+.pod .pod-val{color:color-mix(in srgb,var(--m) 60%,var(--ink))}
+.pod .pod-step,.podium .pod .pod-step{position:relative;color:#1b1420;font-family:var(--head);border-top:5px solid var(--hi);opacity:1;
+  background:repeating-linear-gradient(90deg,#fff2 0 1px,#0000 1px 4px,#0001 4px 5px,#0000 5px 9px),linear-gradient(100deg,var(--lo),var(--m) 25%,var(--hi) 46%,var(--m) 64%,var(--lo));box-shadow:inset 0 -18px 24px #0005}
+.pod-step::after{content:"";position:absolute;inset:8px 8px 0;border:1px solid #ffffff70;border-bottom:0;border-radius:8px 8px 0 0}
+.pod-step b{text-shadow:0 1px 0 var(--hi)}
+.motes{position:absolute;inset:0;pointer-events:none;z-index:-1}
+.motes i{position:absolute;left:var(--x);bottom:45%;width:4px;height:4px;border-radius:50%;background:var(--hi);box-shadow:0 0 8px 2px var(--m);opacity:0;animation:pdRise 5s ease-in var(--w) infinite}
+/* entrance: platforms, photos, rings, characters, names and points, then the other rows */
+.podium.in .pod-step{animation:pdUp .7s var(--spring) calc(.35s + var(--s)) backwards}
+.podium.in .pod-av{animation:pdPop .6s var(--spring) calc(.85s + var(--s)) backwards}
+.podium.in .pod-ring{animation:pdFade .5s calc(1.3s + var(--s)) backwards,pdSpin 6s linear calc(1.3s + var(--s)) infinite}
+.podium.in .orbit{animation:pdEnter .8s var(--ease) calc(1.6s + var(--s)) backwards}
+.podium.in .crown,.podium.in .pod-name,.podium.in .pod-val{animation:pdFade .6s calc(2.1s + var(--s)) backwards}
+.pod.p0{--s:.3s}.pod.p1{--s:0s}.pod.p2{--s:.15s}
+.board-rest tbody tr{animation:pdFade .5s calc(2.6s + var(--i,0) * 60ms) backwards}
+.podium.still *,.podium.still~.board-rest tbody tr{animation-delay:0s!important}
+.podium.still .pod-step,.podium.still .pod-av,.podium.still .orbit,.podium.still .crown,.podium.still .pod-name,.podium.still .pod-val,.podium.still~.board-rest tbody tr{animation:none!important;transition:none!important}
+.podium.paused *{animation-play-state:paused!important}
+@keyframes pdSpin{to{transform:rotate(1turn)}}
+@keyframes pdOrbit{from{transform:rotate(var(--a))}to{transform:rotate(calc(var(--a) + 1turn))}}
+@keyframes pdUpright{from{transform:rotate(calc(-1 * var(--a)))}to{transform:rotate(calc(-1 * var(--a) - 1turn))}}
+@keyframes pdRise{15%{opacity:.9}100%{opacity:0;transform:translateY(-130px)}}
+@keyframes pdUp{from{transform:scaleY(0)}}
+@keyframes pdPop{from{opacity:0;transform:scale(.4)}}
+@keyframes pdFade{from{opacity:0}}
+@keyframes pdEnter{from{opacity:0;transform:scale(1.5) rotate(-90deg)}}
+/* remaining rows */
+.board-rest .board .name .avatar{width:38px;height:38px;border:2px solid var(--line-2);margin-right:4px}
+.board-rest .board .name a{font-size:1.04rem}.board-rest .board td b{font-size:1.1rem;font-variant-numeric:tabular-nums}
+.board-rest .medal{width:34px;height:34px;border-radius:10px;border:1px solid var(--line-2)}
+.board-rest .medal.m1{background:linear-gradient(135deg,#fff0b8,#d9b45a);color:#1b1420}.board-rest .medal.m2{background:linear-gradient(135deg,#fbfcff,#aeb3c7);color:#1b1420}.board-rest .medal.m3{background:linear-gradient(135deg,#ffd2ac,#c9804f);color:#1b1420}
+@media(min-width:701px){.board-rest .board{border-collapse:separate;border-spacing:0 8px;padding:0 10px}
+  .board-rest .board td{border-block:1px solid var(--line)}.board-rest .board td:first-child{border-left:1px solid var(--line);border-radius:12px 0 0 12px}.board-rest .board td:last-child{border-right:1px solid var(--line);border-radius:0 12px 12px 0}}
+@media(max-width:700px){.board-rest .board tr{margin:8px;border:1px solid var(--line);border-radius:14px}}
+@media(max-width:520px){.podium{--orb:18px;gap:4px;padding-inline:4px}.pod.p0{--av:60px}.pod.p1,.pod.p2{--av:46px;--orb:15px}.pod .pod-av{margin:calc(var(--orb) + 4px) 2px}}
+.podium .pod-av .avatar-initials{display:grid;place-items:center;line-height:1}

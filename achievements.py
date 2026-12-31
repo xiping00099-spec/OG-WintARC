@@ -120,21 +120,17 @@ def _hours_unlock_date(summary, minutes_needed, fallback: date):
 
 
 def _lifetime_stats(conn, session, summaries, today):
-    """{participant_id: dict(minutes_by_date list, best_streak, reached{len->date})} across ALL sessions (verified records only)."""
-    stats = {s.participant_id: {"rows": [], "best": s.longest_streak, "reached": dict(s.streak_reached)} for s in summaries}
+    """{participant_id: dict(minutes_by_date list, best_streak, reached{len->date})} across ALL sessions (verified records only).
+    The streak is the lifetime (cross-session) one from reports.lifetime_streaks."""
+    life = reports.lifetime_streaks(conn, today, {session["id"]: summaries}, {s.participant_id for s in summaries})
+    stats = {}
+    for s in summaries:
+        lt = life.get(s.participant_id) or reports.Lifetime()
+        stats[s.participant_id] = {"rows": [], "best": lt.longest, "reached": lt.reached}
     for r in conn.execute("SELECT participant_id, report_date, independent_minutes, school_minutes FROM daily_reports "
                           "WHERE status='approved' ORDER BY report_date"):
         if r["participant_id"] in stats:
             stats[r["participant_id"]]["rows"].append((r["report_date"], r["independent_minutes"] + r["school_minutes"]))
-    pids = set(stats)
-    for other in conn.execute("SELECT * FROM sessions WHERE id<>? ORDER BY start_date", (session["id"],)).fetchall():
-        for s in reports.build_summaries(conn, other, today, only_active=False):  # historical sessions keep counting
-            if s.participant_id in pids:
-                st = stats[s.participant_id]
-                st["best"] = max(st["best"], s.longest_streak)
-                for ln, d in s.streak_reached.items():
-                    if ln not in st["reached"] or d < st["reached"][ln]:
-                        st["reached"][ln] = d
     return stats
 
 
@@ -214,7 +210,7 @@ def set_milestones_enabled(conn, on: bool, admin_id):
 
 
 def lifetime_overview(conn, session, summary, today=None):
-    """(lifetime verified minutes, best streak across all sessions) for one participant."""
+    """(lifetime verified minutes, best lifetime consecutive-day streak) for one participant."""
     st = _lifetime_stats(conn, session, [summary], today or config.today())[summary.participant_id]
     return sum(m for _, m in st["rows"]), st["best"]
 
@@ -315,6 +311,8 @@ def has_comeback(summary, gap, run_needed, last_day: date):
         if d > last_day:
             break
         st = summary.days[d].status
+        if st == scoring.HOLIDAY:
+            continue
         if st in scoring.STREAK_OK:
             good += 1
             bad = 0

@@ -8,7 +8,7 @@ NOTICES = {"photo": "Profile photo updated. It now shows everywhere.", "photo_re
 def avatar_html(token, name, size=64, cls="avatar"):
     initials = "".join(w[0] for w in name.split()[:2]).upper() or "?"
     if token:
-        return (f'<img class="{cls}" src="/avatar/{q(token)}.jpg" width="{size}" height="{size}" alt="Profile photo of {q(name)}" '
+        return (f'<img class="{cls}" src="/avatar/{q(token)}.jpg" loading="lazy" decoding="async" width="{size}" height="{size}" alt="Profile photo of {q(name)}" '
                 f'style="width:{size}px;height:{size}px">')
     return f'<span class="{cls} {cls}-initials" style="width:{size}px;height:{size}px;font-size:{size * 0.38:.0f}px" aria-hidden="true">{q(initials)}</span>'
 

@@ -102,12 +102,12 @@ def test_accessibility_of_the_gate_and_characters(site):
 def test_characters_are_original_valid_inline_svg_and_share_one_set_of_gradients():
     defs = wc.character_defs()
     ids = set(re.findall(r'id="(cg-[a-z]+)"', defs))
-    for name, art in (("phoenix", wc.phoenix()), ("owl", wc.owl()), ("fox", wc.fox())):
+    for name, art in (("owl", wc.owl()), ("fox", wc.fox())):
         assert art.startswith("<svg") and art.endswith("</svg>") and 'aria-hidden="true"' in art and "<script" not in art and "href=" not in art
         used = set(re.findall(r"url\(#(cg-[a-z]+)\)", art))
         assert used and used <= ids, (name, used - ids)  # every gradient it uses is defined exactly once, in the shared block
         assert "xlink" not in art and "<image" not in art and "<foreignObject" not in art  # no external or embedded resources
-    assert wc.phoenix("flying").count('class="phx-wing') == 2  # the two wings the page animates
+    assert "phoenix-still.webp" in wc.phoenix("flying")
 
 
 def test_no_participant_data_leaks_through_the_new_page(site):

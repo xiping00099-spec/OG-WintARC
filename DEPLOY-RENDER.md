@@ -31,7 +31,7 @@ Your repository is the one your Render service `WINTER-ARC` already deploys from
    Hidden files such as `.gitignore`, `.python-version` and `.env.example` must be included (Mac: press Cmd+Shift+. to show them).
 4. **Never upload** `.env`, any `*.db` file, or a `venv` folder.
 5. Old files from the previous release that no longer exist (`railway.json`, `Procfile`, `DEPLOY.md`) can stay or be deleted — they are not used. (GitHub: open the file → trash-can icon → Commit.)
-6. Write a commit message such as "Premium redesign" and press **Commit changes**.
+6. Write a commit message such as "Phase 5 final fixes" and press **Commit changes**.
 
 ## C. Check the Render service settings (once)
 Render → your service:
@@ -55,7 +55,7 @@ Render → your service:
 The build installs one extra package (`libsql`, listed in `requirements.txt`). If the build fails, the previous deploy keeps running; send me the build log.
 
 ## D. After the deploy: check it works
-1. Render → **Logs**. Healthy lines: `Database ready (schema v1)`, `Website listening on port 10000`, `Reminder scheduler started`, `Bot started as @…`.
+1. Render → **Logs**. Healthy lines: `Database ready (schema v6)`, `Website listening on port 10000`, `Reminder scheduler started`, `Bot started as @…`. An upgrade from an older database also logs `Database migrated to schema v6`.
    A line starting `SETUP:` tells you what still needs fixing (on the free plan you will see the "database is ERASED on every restart" warning — that is expected).
 2. Telegram: each admin who pressed Start receives "Winter Arc bot is online" (with the same warnings).
 3. Open your service address (`https://<your-service>.onrender.com`): opening scene → dashboard. Try Calendar, Leaderboard, Statistics, About the Creator, Settings (theme, replay intro). The first visit after a sleep takes a while to wake the service.
@@ -68,10 +68,26 @@ Do **not** rely on the free plan for real attendance records. Pick one (details 
 * **Paid instance + Disk** (simplest, no code change): Render → service → change the instance type to a paid one → **Disks → Add Disk**, mount path `/var/data`, then add environment variables `DB_PATH=/var/data/arc.db` and `BACKUP_DIR=/var/data/backups`, redeploy. The log must then say `Database ready … /var/data/arc.db` and the "ERASED" warning must disappear.
 * **Stay free** only if you accept the risk and send `/backup` to yourself (and use `/export`) after every study day.
 
-## F. Rollback
-Keep the previous release ZIP (`winter_arc_bot_project.zip`). Upload its files over the repository the same way, or in Render open **Events/Deploys** and redeploy an earlier deploy. The database is not touched by either action (on the free plan it is erased by any redeploy anyway).
+## F. Rank thresholds (once, on a database that already existed)
+New databases start with the specified ladder. A database created before Phase 5 keeps its old first six thresholds, because no upgrade ever changes a threshold.
+In Telegram, as an admin, send `/ranks`. If it shows 0/40/100/180/260/340, send these **in this order** (higher first, so each passes the "must stay increasing" check) and press **Confirm** after each:
+```
+/setrank arcane 500
+/setrank legend 450
+/setrank elite 320
+/setrank warrior 210
+/setrank disciplined 120
+```
+Consequences: people's **current rank can go down**; the rank history timeline is redrawn with the new thresholds; ranks already stored in finalised sessions do not change; points, reports and awards are untouched; no Telegram messages are sent for the change. To undo, set the old numbers again, lowest first (`disciplined 40`, `warrior 100`, `elite 180`, `legend 260`, `arcane 340`).
 
-## G. Problems
+## G. Rollback
+Take a `/backup` first, and set **Auto-Deploy** to Off before changing code.
+
+**To the previous Phase 5 release (schema v6, same as this one):** redeploy that code only. No database change and no data is lost. Lifetime milestones already awarded stay awarded. The extra notice records are ignored by the old code. The old code shows session-only streak titles again, so a title earned across two sessions appears locked until you upgrade again.
+
+**To a release older than Phase 5's rank expansion (schema v5 or lower):** that code refuses a v6 database. Restore a backup taken **before** the upgrade (see "Rolling back the database" in `BACKUP-RESTORE.md`), then redeploy the old code. **Everything recorded after that backup is lost.** Never edit the schema version by hand.
+
+## H. Problems
 | Symptom | What to do |
 |---|---|
 | Build fails | Open the build log; the project needs only the packages in `requirements.txt` (Python 3.12 is set in `.python-version`) |

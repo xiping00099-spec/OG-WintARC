@@ -27,6 +27,7 @@ import leaderboard
 import participants as ppl
 import targets
 import reports
+import holidays
 import scheduler
 import scoring
 import tg
@@ -35,7 +36,7 @@ from utils import (ValidationError, clean_text, esc, fmt_hours, fmt_minutes, par
 log = logging.getLogger(__name__)
 PAGE = 8
 AWAIT_TTL = 600
-EMOJI = {"GREEN": "🟩", "HALF": "🟨", "RED": "🟥", "PENDING": "🟧", "HEALTH": "🟦", "EMPTY": "⬜"}
+EMOJI = {"GREEN": "🟩", "HALF": "🟨", "RED": "🟥", "PENDING": "🟧", "HEALTH": "🟦", "HOLIDAY": "🩶", "EMPTY": "⬜"}
 KIND_LABEL = {"wasted": "Wasted day", "partial": "Partial day", "health": "Health day"}
 
 
@@ -196,6 +197,8 @@ def _report_text(conn, session, rep):
     part = ppl.get(conn, rep["participant_id"])
     pts = reports.provisional_points(rep, session)
     status_if = scoring.day_status("approved", reports.total_minutes(rep), reports.rules_for_date(conn, session, reports.parse_date(rep["report_date"])))
+    if holidays.is_holiday(conn, reports.parse_date(rep["report_date"])):
+        status_if = scoring.HOLIDAY  # stays grey; points are still earned
     names = f" ({esc(rep['exercise_names'])})" if rep["exercise_names"] else ""
     return (f"📝 <b>Report #{rep['id']}</b> — {esc(part['display_name'])} ({ppl.SCHOOL_LABELS[part['school_type']]})\n"
             f"Date: <b>{reports.parse_date(rep['report_date']).strftime('%a %d %b %Y')}</b> · status: <b>{rep['status'].replace('_', ' ')}</b> "
@@ -250,7 +253,8 @@ async def h_rv(update, context, args):
             f"✅ <b>Report approved</b> for {reports.parse_date(rep['report_date']).strftime('%d %b')}\n\n"
             f"{esc(pts.breakdown())}{pen_line}\nNet for the day: <b>{net}</b>"))
         note = "" if status == "sent" else "\n(Couldn't message the participant privately.)"
-        zero = "\n⚠️ Zero study was recorded: use ⚖️ Apply penalty if this is a confirmed wasted day." if reports.total_minutes(rep) == 0 else ""
+        zero = ("\n⚠️ Zero study was recorded: use ⚖️ Apply penalty if this is a confirmed wasted day."
+                if reports.total_minutes(rep) == 0 and not holidays.is_holiday(conn, reports.parse_date(rep["report_date"])) else "")
         return await show(update, f"✅ Approved report #{rid}.{note}{zero}", tg.kb([[("📥 Next pending", "a:pend:0")]]))
     rep = reports.get_report_by_id(conn, rid)
     if rep is None or rep["status"] != "pending":
@@ -349,7 +353,7 @@ async def h_att(update, context, args):
         nav.append(("◀️ " + prev_d.strftime("%d %b"), f"a:att:{prev_d.isoformat()}:0"))
     if next_d <= end:
         nav.append((next_d.strftime("%d %b") + " ▶️", f"a:att:{next_d.isoformat()}:0"))
-    await show(update, f"📅 <b>Attendance · {day.strftime('%A %d %b %Y')}</b>\n🟩 full 🟨 partial 🟥 failed 🟧 pending 🟦 health ⬜ none\n\n"
+    await show(update, f"📅 <b>Attendance · {day.strftime('%A %d %b %Y')}</b>\n🟩 full 🟨 partial 🟥 failed 🟧 pending 🟦 health 🩶 holiday ⬜ none\n\n"
                        + ("\n".join(lines) or "No participants."),
                tg.kb([nav, _nav(f"a:att:{day.isoformat()}", page, pages), [("⬅️ Back", "a:menu")]]))
 
@@ -1143,7 +1147,42 @@ async def unhidetarget_cmd(update, context):
     await _target_moderation(update, context, False)
 
 
-ACTIONS = {"hide_target": act_hide_target, "adjust": act_adjust, "revoke_adjust": act_revoke_adjust, "move_report": act_move_report,
+async def act_holiday(conn, context, admin_id, p):
+    day = reports.parse_date(p["date"])
+    if p["remove"]:
+        n = holidays.remove(conn, day, admin_id)
+        return f"✅ {day} is no longer a holiday. {n} earlier penalt{'y' if n == 1 else 'ies'} restored."
+    n = holidays.declare(conn, day, admin_id, p.get("reason"))
+    return f"🩶 {day} is now a holiday for everyone. {n} penalt{'y' if n == 1 else 'ies'} reversed."
+
+
+@guard
+async def holiday_cmd(update, context):
+    conn, _ = _ctx(context)
+    usage = ("Use:\n/holiday &lt;YYYY-MM-DD&gt; [reason] — declare\n/holiday remove &lt;YYYY-MM-DD&gt; — undo\n/holiday — list")
+    args = list(context.args or [])
+    if not args:
+        rows = sorted(holidays.all_holidays(conn).items(), reverse=True)[:30]
+        listed = "\n".join(f"🩶 {d:%a %d %b %Y} — {esc(why)}" for d, why in rows) or "None declared."
+        return await tg.reply(update, f"<b>Holidays</b>\n{listed}\n\n{usage}")
+    removing = args[0].lower() == "remove"
+    if removing:
+        args = args[1:]
+    try:
+        day = reports.parse_date(args[0])
+    except (IndexError, ValueError, ValidationError):
+        return await tg.reply(update, usage)
+    if holidays.is_holiday(conn, day) != removing:
+        return await tg.reply(update, f"⚠️ {day} is {'not' if removing else 'already'} a holiday.")
+    reason = " ".join(args[1:]) or "Holiday"
+    text = (f"Remove the holiday on <b>{day:%a %d %b %Y}</b>?\nPenalties it reversed return if still justified. "
+            "Participants who sent no report get no new penalty, but the empty day can break their streak." if removing else
+            f"Declare <b>{day:%a %d %b %Y}</b> a holiday for <b>everyone</b>?\nReason: {esc(reason)}\n"
+            "Grey mark, streaks unaffected, any penalty on that date is reversed. Reports can still be approved for points.")
+    await confirm_prompt(update, context, "holiday", {"date": day.isoformat(), "reason": reason, "remove": removing}, text)
+
+
+ACTIONS = {"holiday": act_holiday, "hide_target": act_hide_target, "adjust": act_adjust, "revoke_adjust": act_revoke_adjust, "move_report": act_move_report,
            "set_milestones": act_set_milestones, "set_milestone": act_set_milestone, "set_rank": act_set_rank, "finalize": act_finalize,
            "set_target": act_set_target, "apply_penalty": act_apply_penalty, "reverse_penalty": act_reverse_penalty, "deactivate": act_deactivate,
            "reactivate": act_reactivate, "session_remove": act_session_remove, "session_enroll": act_session_enroll,
@@ -1426,7 +1465,7 @@ async def myid_cmd(update, context):
 def build_handlers():
     """Returns (group0_handlers, group1_handlers). Group 1 only reads typed answers to admin prompts."""
     cmds = {"admin": guard(admin_cmd), "addp": addp_cmd, "import": import_cmd, "editp": editp_cmd, "link": link_cmd,
-            "logreport": logreport_cmd, "penalty": penalty_cmd, "status": status_cmd, "newsession": newsession_cmd,
+            "logreport": logreport_cmd, "penalty": penalty_cmd, "status": status_cmd, "holiday": holiday_cmd, "newsession": newsession_cmd,
             "sessions": sessions_cmd, "activate": activate_cmd, "backup": backup_cmd, "audit": audit_cmd, "export": export_cmd, "settarget": settarget_cmd,
             "milestones": milestones_cmd, "setmilestone": setmilestone_cmd, "setrank": setrank_cmd, "finalize": finalize_cmd,
             "hidetarget": hidetarget_cmd, "unhidetarget": unhidetarget_cmd,

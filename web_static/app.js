@@ -34,7 +34,9 @@
   /* ---------- navigation ---------- */
   var mb = $('.menu-btn');
   function closeMenu() { root.classList.remove('menu-open'); if (mb) mb.setAttribute('aria-expanded', 'false'); }
-  if (mb) mb.addEventListener('click', function () { var o = root.classList.toggle('menu-open'); mb.setAttribute('aria-expanded', String(o)); });
+  if (mb) mb.addEventListener('click', function () { var o = root.classList.toggle('menu-open'); mb.setAttribute('aria-expanded', String(o)); if (o) { var first = $('.nav a'); if (first) setTimeout(function () { first.focus(); }, 60); } });
+  var header = $('.site-header');
+  if (header) header.addEventListener('focusout', function (e) { if (e.relatedTarget && !header.contains(e.relatedTarget)) closeMenu(); });
   addEventListener('resize', function () { if (innerWidth > 1020) closeMenu(); });
   var nav = $('.nav'), ind = $('.nav-ind'), cur = $('.nav a[aria-current=page]');
   function place(a) {
@@ -53,8 +55,9 @@
   d.addEventListener('click', function (e) { $$('details.menu[open]').forEach(function (m) { if (!m.contains(e.target)) m.removeAttribute('open'); }); });
   d.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    $$('details.menu[open]').forEach(function (m) { m.removeAttribute('open'); });
-    closeMenu();
+    $$('details.menu[open]').forEach(function (m) { m.removeAttribute('open'); if (m.contains(d.activeElement)) m.querySelector('summary').focus(); });
+    var wasOpen = root.classList.contains('menu-open');
+    closeMenu(); if (wasOpen && mb) mb.focus();
   });
 
   /* ---------- scroll reveal, meters, charts, counters ---------- */
@@ -85,7 +88,7 @@
   } else { targets.forEach(function (t) { t.classList.add('in'); }); }
 
   /* ---------- tooltips (charts) ---------- */
-  var tip = d.createElement('div'); tip.className = 'tip'; tip.setAttribute('role', 'tooltip'); d.body.appendChild(tip);
+  var tip = d.createElement('div'); tip.className = 'tip'; tip.setAttribute('aria-hidden', 'true'); d.body.appendChild(tip);
   var tipTimer;
   function showTip(el) {
     var txt = el.getAttribute('data-tip'); if (!txt) return;
@@ -179,6 +182,24 @@
     });
   });
   syncSettings();
+
+  /* themes: saved in this browser; applied before paint by boot.js */
+  var skinColors = { arcane: '#09060f', ivory: '#f7f3e9', frost: '#07101f', emerald: '#07130e' };
+  function showSkin(name) {
+    if (!skinColors[name]) name = 'arcane';
+    root.setAttribute('data-skin', name);
+    var tc = $('meta[name=theme-color]'); if (tc) tc.content = skinColors[name];
+    $$('[data-pick-skin]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-pick-skin') === name)); });
+  }
+  $$('[data-pick-skin]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var name = b.getAttribute('data-pick-skin');
+      root.classList.add('skin-fade'); store.set('wa.skin', name); showSkin(name);
+      setTimeout(function () { root.classList.remove('skin-fade'); }, 400);
+    });
+  });
+  window.addEventListener('storage', function (e) { if (e.key === 'wa.skin') showSkin(e.newValue); });
+  showSkin(root.getAttribute('data-skin'));
 
   /* ---------- opening scene: The Study Sanctuary ---------- */
   var intro = $('#intro'), autoTimer, lastFocus;

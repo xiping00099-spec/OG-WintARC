@@ -15,6 +15,7 @@ import config
 import database as db
 import participants as ppl
 import reports
+import holidays
 import scoring
 
 log = logging.getLogger("winter_arc")
@@ -76,6 +77,8 @@ def reminder_targets(conn, session, now=None):
     d = now.date() - timedelta(days=1)
     from_date = _date_setting(conn, "autored_from")
     if from_date is None or not (start <= d <= end) or d < from_date or now >= reports.report_deadline(conn, d):
+        return d, []
+    if holidays.is_holiday(conn, d):
         return d, []
     enrolled = _enrolled_dates(conn, session["id"], start)
     out = []

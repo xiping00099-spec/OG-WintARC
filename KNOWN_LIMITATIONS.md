@@ -2,7 +2,7 @@
 
 **Hosting and data**
 * Free Render plan: database erased on restart/redeploy; service sleeps after ~15 idle minutes; bot offline while asleep (see `PERSISTENCE.md`).
-* No restore command; backups must be restored by hand.
+* Restoring needs a computer with the project installed (`tools/restore_backup.py`); there is no restore button in the bot or website.
 * The website's Admin page is read-only by design. Approvals, rejections, corrections, penalties and settings stay in Telegram.
 
 **What could not be verified here**
@@ -43,3 +43,10 @@
 * The data-loss watch compares with the previous run (every 6 hours); a loss and a restore inside one interval can be missed. Use `/health ack` after intended deletions.
 * On Turso, `quick_check` / `foreign_key_check` may not be supported by the driver; the monitor then shows a warning ("not available") instead of a result.
 * Rank history for past days orders ties by verified minutes, then name (the leaderboard also uses longest streak). Rank *numbers* are always identical to the leaderboard.
+
+**Phase 5 final fixes**
+* The lifetime streak only counts days recorded in sessions the person belonged to. A date covered by none of them breaks it; nothing is assumed. Admin-declared holidays and health-excused days are neutral: they neither count nor break.
+* Telegram rank and title notices are sent at most once and are not retried after a failed delivery. They have not been tested against real Telegram.
+* Titles are calculated from current records, so correcting a report can lock a title again. A notice already sent is not withdrawn or repeated.
+* A title and a lifetime bonus-free milestone can mark the same event (for example 50 hours), so a person may get both messages.
+* Recording pre-existing ranks and titles is silent, including anything first reached between the deploy and the bot's first check.

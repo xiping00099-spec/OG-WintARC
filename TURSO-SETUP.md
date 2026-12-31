@@ -45,7 +45,7 @@ Create `winter-arc` (same location) and its own token. Never reuse the test data
 Keep `BOT_TOKEN`, `ADMIN_IDS`, `WEB_ADMIN_PASSWORD`, `WEB_SECRET` as they are. Both `TURSO_*` variables are required together; one alone makes the app refuse to start. Saving variables redeploys the service.
 
 ## 7. After the redeploy
-* Logs: `Database ready (schema v1) · Turso (…turso.io)` and `Bot started as @OG_WintArcbot`. The admins' Telegram startup message shows "Database: Turso (…)".
+* Logs: `Database ready (schema v6) · Turso (…turso.io)` and `Bot started as @OG_WintArcbot`. The admins' Telegram startup message shows "Database: Turso (…)".
 * Register a test participant, then in Render choose **Manual Deploy / Restart** and check the participant is **still there** (this is the proof that data now survives).
 * If Turso is unreachable the app retries for about 35 seconds, then stops with an error so Render restarts it. It **never** creates a local database instead.
 

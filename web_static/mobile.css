@@ -1,0 +1,66 @@
+/* Phase 5 part 9 - phones, tablets and touch screens. Loaded last. */
+/* Small avatars without a photo get class "sm-initials", which had no style. */
+.initials,.avatar-initials.avatar,.avatar.sm-initials{display:inline-grid;place-items:center;line-height:1}
+.avatar.sm-initials{font-weight:700;color:#fff;background:linear-gradient(135deg,#7c5cd6,#5b3fb0)}
+.board-rest .board td .rank-chip b{font-size:inherit}
+.bchip,.bmore,.cal .wd,.heat th{font-size:.7rem}
+
+/* Notches and home indicators (the page already asks for viewport-fit=cover). */
+.site-header{padding-top:env(safe-area-inset-top,0px)}
+.bar{padding-left:max(clamp(16px,4vw,32px),env(safe-area-inset-left,0px));padding-right:max(clamp(16px,4vw,32px),env(safe-area-inset-right,0px))}
+main,.site-footer{padding-left:max(clamp(16px,4vw,32px),env(safe-area-inset-left,0px));padding-right:max(clamp(16px,4vw,32px),env(safe-area-inset-right,0px))}
+.site-footer{padding-bottom:max(36px,env(safe-area-inset-bottom,0px))}
+
+@media(max-width:1020px){
+  html.js .site-header .nav{top:calc(56px + env(safe-area-inset-top,0px));flex-wrap:nowrap;justify-content:flex-start;overscroll-behavior:contain;
+    padding-bottom:max(40px,env(safe-area-inset-bottom,0px))}
+  html.js .site-header .nav a{flex:none}
+  html.menu-open,html.menu-open body{overflow:hidden}
+}
+/* Tablets and phones held sideways: two columns, so the whole menu fits. */
+@media(min-width:600px) and (max-width:1020px){
+  html.js .site-header .nav{display:grid;grid-template-columns:1fr 1fr;align-content:start;column-gap:28px}
+  html.js .site-header .nav a{font-size:1.2rem;padding-block:11px}
+}
+
+/* Fingers: at least 44px tall. */
+@media(pointer:coarse){
+  .icon-btn{width:44px;height:44px}
+  .site-header .tools{gap:2px}
+  .brand,.site-footer .links a,summary,.pod-name,.board .name a,td.nm a,.sa-card summary{min-height:44px;display:inline-flex;align-items:center}
+  .seg a,.seg button,.ck-filter button,.btn.small,.sa-replay,.hr-replay,.subnav a,.cr-links a{min-height:44px}
+  .seg a,.subnav a,.cr-links a{display:inline-flex;align-items:center;justify-content:center}
+}
+/* No hover on touch screens, so hover lifts must not stick after a tap. */
+@media(hover:none){.card.interactive:hover,.btn:hover,.day:hover,.session-card:hover{transform:none}}
+
+@media(max-width:600px){
+  .seg{flex-wrap:wrap;border-radius:var(--r-sm)}
+  .seg a,.seg button{padding-inline:10px}
+  .chart{overflow:visible}
+  .chart .axis{font-size:20px}
+  input,select,textarea{font-size:16px;min-width:0;max-width:100%}  /* under 16px iOS zooms in on focus */
+}
+@media(max-width:360px){.cal{gap:3px}.cal>*{min-width:0;padding-inline:0}}
+
+/* Leaderboard rows as compact cards: rank and name, then three figures, then today's target. */
+@media(max-width:700px){
+  .board tr{padding:12px;column-gap:8px;grid-template-columns:36px repeat(3,minmax(0,1fr))}
+  .board tr.top td:first-child,.board tr.top5 td:first-child{box-shadow:none}
+  .board tr.top5{box-shadow:inset 3px 0 0 var(--violet-2)}
+  .board tr.top{box-shadow:inset 3px 0 0 var(--gold)}
+  .board td.name{min-width:0;overflow-wrap:anywhere}
+  .board td.today-cell{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
+}
+.pod{min-width:0}.pod-name{overflow-wrap:anywhere;text-align:center}
+
+/* Lighter podium on phones: no rising particles or glow filters, and a short entrance. */
+@media(max-width:600px),(max-height:500px) and (pointer:coarse){
+  .podium .motes{display:none}
+  .podium .orb svg{filter:none}
+  .podium.in .pod-step{animation-delay:var(--s)}
+  .podium.in .pod-av{animation-delay:calc(.25s + var(--s))}
+  .podium.in .orbit,.podium.in .crown,.podium.in .pod-name,.podium.in .pod-val{animation-delay:calc(.45s + var(--s))}
+  .podium.in .pod-ring{animation-delay:calc(.45s + var(--s)),calc(.45s + var(--s))}
+  .board-rest tbody tr{animation-delay:calc(.5s + var(--i,0) * 30ms)}
+}

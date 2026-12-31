@@ -14,6 +14,7 @@ import config
 import database as db
 import participants as ppl
 import scoring
+import holidays
 from scoring import Rules
 from utils import ValidationError, clean_text
 
@@ -381,7 +382,7 @@ def review_report(conn, report_id, admin_id, decision, note=None):
         if decision == "approve":
             _undo_rejection_red(conn, rep["participant_id"], session, day, admin_id)
         sync_partial_penalty(conn, rep["participant_id"], session, day)
-        if decision == "reject":  # rejected => that date is RED with exactly one penalty (never doubled)
+        if decision == "reject" and not holidays.is_holiday(conn, day):  # rejected => that date is RED with exactly one penalty (never doubled)
             set_day_status(conn, rep["participant_id"], session, day, scoring.RED, admin_id,
                            ("red-penalty: report rejected - " + note)[:300], trigger="report_rejected")
     return get_report_by_id(conn, report_id)
@@ -428,6 +429,8 @@ def recent_reports(conn, session_id, limit=200):
 
 # ------------------------------------------------------------------ day status overrides
 def set_day_status(conn, participant_id, session, status_date: date, status, admin_id, reason, trigger=None):
+    if status == scoring.RED and holidays.is_holiday(conn, status_date):
+        raise ValidationError(f"{status_date} is a holiday: it cannot be marked as a failed day.")
     if status not in scoring.OVERRIDE_STATUSES:
         raise ValidationError("Unknown status.")
     reason = clean_text(reason, 300, "Reason", allow_empty=False)
@@ -484,6 +487,8 @@ def apply_penalty(conn, participant_id, session, penalty_date: date, kind, admin
     if kind not in PENALTY_KINDS:
         raise ValidationError("Unknown penalty type.")
     _check_in_session(session, penalty_date, "Penalty date")
+    if holidays.is_holiday(conn, penalty_date):
+        raise ValidationError(f"{penalty_date} is a holiday: no penalties apply to it.")
     if penalty_date > today:
         raise ValidationError("You can't penalise a future date.")
     if kind == "health" and not session["health_penalty_confirmed"]:
@@ -583,6 +588,8 @@ def apply_missed_report_red(conn, participant_id, session, d: date) -> bool:
     Skips: a report exists (pending approval counts as submitted), an admin already set a status for the day,
     a penalty already exists, or this job already handled the date (even if an admin later reversed it).
     """
+    if holidays.is_holiday(conn, d):
+        return False
     with db.transaction(conn):
         if conn.execute("SELECT 1 FROM penalties WHERE participant_id=? AND session_id=? AND penalty_date=? AND trigger_action='deadline_missed' "
                         "AND NOT (status='reversed' AND reversal_reason LIKE 'Date correction:%')",
@@ -615,7 +622,7 @@ def sync_partial_penalty(conn, participant_id, session, d: date):
     """
     rules = rules_for_date(conn, session, d)
     rep = get_report(conn, participant_id, session["id"], d)
-    eligible = bool(rules.apply_partial_penalty and rep and rep["status"] == "approved"
+    eligible = bool(not holidays.is_holiday(conn, d) and rules.apply_partial_penalty and rep and rep["status"] == "approved"
                     and scoring.is_partial(total_minutes(rep), rules))
     current = active_penalty(conn, participant_id, session["id"], d)
     if current and current["kind"] == "partial" and current["is_auto"] and not eligible:
@@ -672,6 +679,8 @@ def missed_report_applies(conn, session, participant_id, d: date, now=None) -> b
 
 
 def _penalty_would_be_created(conn, session, participant_id, d: date, now) -> bool:
+    if holidays.is_holiday(conn, d):
+        return False
     if not missed_report_applies(conn, session, participant_id, d, now):
         return False
     if active_penalty(conn, participant_id, session["id"], d):
@@ -777,6 +786,7 @@ class DayRecord:
     future: bool = False
     report_id: int = None
     target_minutes: int = None      # the daily target that applied on this date
+    open: bool = False              # still inside the report deadline with no decision yet
     frozen: bool = False            # a Streak Freeze protected the streak on this (missed) day; its status/penalty are unchanged
 
 
@@ -856,6 +866,7 @@ def build_summaries(conn, session, today=None, only_active=True):
         freeze_from = date.fromisoformat(db.get_setting(conn, "freeze_from", ""))
     except ValueError:
         freeze_from = None
+    hols = holidays.all_holidays(conn)
     now_ = config.now()
     open_days = set()  # yesterday is still open for reporting until the deadline: it neither breaks nor counts yet
     if today == now_.date() and start <= today - timedelta(days=1) and now_ < report_deadline(conn, today - timedelta(days=1)):
@@ -880,6 +891,8 @@ def build_summaries(conn, session, today=None, only_active=True):
             if future:
                 st = override or scoring.EMPTY
             source = "override" if override else ("report" if rep else "none")
+            if d in hols:  # global: wins over any report or override; approved points below are still earned
+                st, source = scoring.HOLIDAY, "holiday"
             pts = None
             if approved and not future:
                 pts = scoring.compute_daily_points(minutes, rep["exercise_count"], rep["physics_q"],
@@ -919,13 +932,16 @@ def build_summaries(conn, session, today=None, only_active=True):
                 s.health_days += 1
             elif st == scoring.EMPTY and d < today:
                 s.missing_reports += 1
-            if d < today or approved:
+            if approved or (d < today and st != scoring.HOLIDAY):
                 countable += 1
         s.penalty_total = pen_total.get(pid, 0)
         s.avg_minutes = (s.verified_minutes / countable) if countable else 0.0
         sim = scoring.simulate_streaks(statuses, start, end, today, freeze_every, open_days, freeze_from)
         s.current_streak, s.longest_streak = sim.current, sim.longest
         s.freeze_stock, s.freezes_earned, s.freezes_used, s.streak_reached = sim.stock, sim.earned, sim.frozen, sim.reached
+        for od in open_days:
+            if od in s.days:
+                s.days[od].open = True
         for fd in sim.frozen:
             s.days[fd].frozen = True
         s.bonus_points = bonus.get(pid, 0)
@@ -939,6 +955,50 @@ def get_summary(conn, session, participant_id, today=None):
         if s.participant_id == participant_id:
             return s
     return None
+
+
+# ------------------------------------------------------------------ lifetime streak (across sessions)
+@dataclass
+class Lifetime:
+    current: int = 0
+    longest: int = 0
+    reached: dict = field(default_factory=dict)  # streak length -> first date reached
+    uncovered_days: int = 0                      # days between/after sessions with no attendance record (they break the chain)
+    runs: list = field(default_factory=list)     # [(session_id, session_number, that session's own streak_reached)], oldest first
+
+
+def lifetime_streaks(conn, today=None, known=None, participant_ids=None) -> dict:
+    """
+    {participant_id: Lifetime}, derived from the recorded days of every session the participant belongs to. Writes nothing.
+    Each day is judged by its own session's rules (targets, overrides, freezes) through build_summaries; session streaks are
+    not changed. `known` = {session_id: summaries already built for `today`}, to avoid building a session twice.
+    """
+    today = today or config.today()
+    now = config.now()
+    open_days = set()
+    if today == now.date() and now < report_deadline(conn, today - timedelta(days=1)):
+        open_days.add(today - timedelta(days=1))
+    hols = frozenset(holidays.all_holidays(conn))
+    kinds, out = {}, {}
+    for s in conn.execute("SELECT * FROM sessions ORDER BY start_date, id").fetchall():
+        if parse_date(s["start_date"]) > today:
+            continue
+        summaries = (known or {}).get(s["id"])
+        if summaries is None:
+            summaries = build_summaries(conn, s, today, only_active=False)
+        for m in summaries:
+            pid = m.participant_id
+            if participant_ids is not None and pid not in participant_ids:
+                continue
+            days = kinds.setdefault(pid, {})
+            for d, rec in m.days.items():
+                if d <= today:
+                    kind = scoring.chain_kind(rec.status, d, today, open_days, rec.frozen)
+                    days[d] = max(kind, days.get(d, kind))
+            out.setdefault(pid, Lifetime()).runs.append((s["id"], s["session_number"], m.streak_reached or {}))
+    for pid, life in out.items():
+        life.current, life.longest, life.reached, life.uncovered_days = scoring.chain_streak(kinds[pid], today, hols)
+    return out
 
 
 # ------------------------------------------------------------------ labels

@@ -59,6 +59,11 @@ def main(argv):
             if t == "bot_settings":  # new settings may be ADDED; every original key must still exist with the same value
                 now = {r[0]: r[1] for r in conn.execute("SELECT key, value FROM bot_settings")}
                 same = all(now.get(k) == v for k, v in old_settings.items() if k != "schema_version")
+            if t == "rank_defs" and not same:  # v6 adds ranks and rewords old descriptions; original names and thresholds must not move
+                src_db = sqlite3.connect(Path(work) / "bk" / sorted(p.name for p in (Path(work) / "bk").iterdir())[0])
+                q_ = "SELECT key, name, min_points, color FROM rank_defs"
+                same = {tuple(r) for r in src_db.execute(q_)} <= {tuple(r) for r in conn.execute(q_)}
+                src_db.close()
             flag = "yes" if same else "NO  <-- CHECK"
             ok &= same
             print(f"{t:22s}{before[t][1]:>12d}{after[1]:>12d}  {flag}")

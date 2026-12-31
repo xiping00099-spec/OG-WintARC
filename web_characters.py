@@ -40,29 +40,10 @@ def _wing(cls, feathers, fill_a, fill_b, extra=""):
 
 
 def phoenix(extra_class="") -> str:
-    """The Phoenix in flight pose (faces right). The two wings carry CSS classes so the page can flap or fold them."""
-    far = [(-168, 118, 15), (-152, 124, 16), (-136, 118, 15), (-120, 106, 13), (-104, 90, 12)]
-    near = [(-172, 128, 17), (-154, 136, 18), (-136, 128, 17), (-118, 112, 15), (-100, 94, 13), (-84, 74, 11)]
-    tail = ('<g class="phx-tail">'
-            '<path fill="url(#cg-tail)" d="M68 112 C 46 116, 28 132, 2 162 C 30 152, 54 142, 78 126 Z"/>'
-            '<path fill="url(#cg-tail)" opacity=".9" d="M68 108 C 42 104, 20 110, -2 124 C 24 124, 48 124, 76 120 Z"/>'
-            '<path fill="url(#cg-tail)" opacity=".75" d="M72 116 C 58 132, 52 150, 42 172 C 62 158, 78 142, 86 124 Z"/>'
-            '<path fill="url(#cg-ember)" opacity=".7" d="M64 110 C 38 94, 18 90, -8 96 C 18 106, 42 112, 68 116 Z"/></g>')
-    body = ('<path fill="url(#cg-body)" d="M160 62 C 140 58, 114 64, 94 80 C 80 91, 68 104, 58 118 C 84 126, 114 120, 138 104 C 154 94, 166 82, 168 72 Z"/>'
-            '<path fill="#fff" fill-opacity=".2" d="M152 66 C 130 68, 108 78, 92 92 C 114 88, 138 80, 156 72 Z"/>'
-            '<path fill="#4c1d95" fill-opacity=".28" d="M96 104 C 112 112, 134 106, 150 94 C 138 112, 112 120, 90 112 Z"/>')
-    head = ('<g class="phx-head">'
-            '<path fill="url(#cg-gold)" d="M148 56 C 140 42, 126 30, 108 24 C 124 30, 134 42, 138 56 Z"/>'
-            '<path fill="url(#cg-gold)" opacity=".85" d="M154 54 C 150 36, 140 22, 126 12 C 142 20, 152 34, 158 52 Z"/>'
-            '<path fill="url(#cg-violet)" opacity=".9" d="M160 54 C 160 38, 156 24, 148 12 C 162 22, 168 38, 166 56 Z"/>'
-            '<circle cx="160" cy="66" r="12.5" fill="url(#cg-body)"/>'
-            '<path fill="#fff0b8" d="M170 61 L190 68 L170 74 C 173 70, 173 65, 170 61 Z"/>'
-            '<path fill="#c9892b" d="M170 68 L190 68 L170 74 Z"/>'
-            '<circle cx="162" cy="63" r="3.2" fill="#1b1033"/><circle cx="163.1" cy="62" r="1.1" fill="#fff0b8"/></g>')
-    return (f'<svg class="phx {extra_class}" viewBox="-10 0 210 170" role="presentation" aria-hidden="true" focusable="false" overflow="visible">'
-            + tail + _wing("phx-wing far", far, "url(#cg-violet)", "#4c1d95")
-            + body + head
-            + _wing("phx-wing near", near, "url(#cg-gold)", "url(#cg-violet)") + '</svg>')
+    """The Phoenix (faces right): a still image that phoenix.js animates with the transparent video."""
+    from web_theme import asset_version  # imported here: web_theme reaches this module through web_companions
+    return (f'<span class="phx phoenix {extra_class}" aria-hidden="true">'
+            f'<img src="/static/phoenix-still.webp?v={asset_version()}" alt="" decoding="async"></span>')
 
 
 # ----------------------------------------------------------------------------------------------- Study Owl

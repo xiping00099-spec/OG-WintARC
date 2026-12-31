@@ -17,7 +17,7 @@ HEAD_FONT = Font(bold=True, color="D9B45A")
 TOTAL_FONT = Font(bold=True)
 STATUS_FILLS = {
     scoring.GREEN: "34D399", scoring.HALF: "A7F0D2", scoring.RED: "EB3232", scoring.PENDING: "FFB020",
-    scoring.HEALTH: "40AAF5", scoring.EMPTY: "EEEEEE",
+    scoring.HEALTH: "40AAF5", scoring.HOLIDAY: "9CA3AF", scoring.EMPTY: "EEEEEE",
 }
 
 

@@ -136,15 +136,18 @@ def test_default_definitions_match_the_specification(conn):
 # ------------------------------------------------------------------ ranks (session points only)
 def test_rank_ladder_uses_current_session_points_and_is_configurable(conn, session, alice):
     ranks = ach.list_ranks(conn)
-    assert [r["name"] for r in ranks] == ["Initiate", "Disciplined", "Warrior", "Elite", "Legend", "Arcane"]
-    assert ach.rank_for(ranks, 0)["name"] == "Initiate" and ach.rank_for(ranks, 39)["name"] == "Initiate"
-    assert ach.rank_for(ranks, 40)["name"] == "Disciplined" and ach.rank_for(ranks, 999)["name"] == "Arcane"
-    p = ach.rank_progress(ranks, 100)
-    assert p["current"]["name"] == "Warrior" and p["next"]["name"] == "Elite" and p["needed"] == 80 and p["index"] == 3
-    assert ach.rank_progress(ranks, 400)["next"] is None
-    ach.set_rank_points(conn, "elite", 150, ADMIN)
-    assert ach.rank_for(ach.list_ranks(conn), 150)["name"] == "Elite"
-    for bad in (("initiate", 5), ("elite", 100), ("elite", 260), ("arcane", 100), ("zzz", 9)):
+    assert [(r["name"], r["min_points"]) for r in ranks] == [
+        ("Initiate", 0), ("Disciplined", 120), ("Warrior", 210), ("Elite", 320), ("Legend", 450), ("Arcane", 500), ("Ascendant", 650),
+        ("Vanguard", 850), ("Sovereign", 1100), ("Mythic", 1400), ("Eternal", 1750), ("Transcendent", 2150)]
+    for low, high in zip(ranks, ranks[1:]):
+        assert ach.rank_for(ranks, high["min_points"] - 1)["key"] == low["key"]
+        assert ach.rank_for(ranks, high["min_points"])["key"] == high["key"]
+    p = ach.rank_progress(ranks, 210)
+    assert p["next"]["name"] == "Elite" and p["needed"] == 110
+    assert ach.rank_progress(ranks, 2150)["next"] is None
+    ach.set_rank_points(conn, "elite", 250, ADMIN)
+    assert ach.rank_for(ach.list_ranks(conn), 250)["name"] == "Elite"
+    for bad in (("initiate", 5), ("elite", 100), ("elite", 460), ("arcane", 100), ("zzz", 9)):
         with pytest.raises(ValidationError):
             ach.set_rank_points(conn, *bad, ADMIN)
     # a new session starts every participant at Initiate again, however many points they had before

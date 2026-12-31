@@ -428,11 +428,17 @@ DEFAULT_LIFETIME_HOUR_MILESTONES = [50, 100, 250, 500, 1000, 2000]              
 DEFAULT_LIFETIME_STREAK_MILESTONES = [7, 14, 30, 60, 100]                                                    # badge only
 DEFAULT_RANKS = [  # key, name, min session points, colour, how to earn
     ("initiate", "Initiate", 0, "#9a93b4", "Everyone starts here."),
-    ("disciplined", "Disciplined", 40, "#7aa2f7", "Show up consistently: reach 40 session points."),
-    ("warrior", "Warrior", 100, "#a78bfa", "Reach 100 session points."),
-    ("elite", "Elite", 180, "#c084fc", "Reach 180 session points."),
-    ("legend", "Legend", 260, "#e0b84a", "Reach 260 session points."),
-    ("arcane", "Arcane", 340, "#f0d48a", "Reach 340 session points: the highest rank."),
+    ("disciplined", "Disciplined", 120, "#7aa2f7", "You keep showing up."),
+    ("warrior", "Warrior", 210, "#a78bfa", "Effort has become a habit."),
+    ("elite", "Elite", 320, "#c084fc", "Consistency that stands out."),
+    ("legend", "Legend", 450, "#e0b84a", "A session others will remember."),
+    ("arcane", "Arcane", 500, "#f0d48a", "Mastery of the daily ritual."),
+    ("ascendant", "Ascendant", 650, "#5eead4", "You have risen above the climb."),
+    ("vanguard", "Vanguard", 850, "#fb923c", "You lead from the front."),
+    ("sovereign", "Sovereign", 1100, "#f472b6", "You rule your own hours."),
+    ("mythic", "Mythic", 1400, "#f87171", "Few will believe it was done."),
+    ("eternal", "Eternal", 1750, "#67e8f9", "Discipline that does not fade."),
+    ("transcendent", "Transcendent", 2150, "#fff1b8", "The summit of Winter Arc."),
 ]
 
 
@@ -579,7 +585,28 @@ def _migration_5(conn):
         conn.execute("INSERT OR IGNORE INTO bot_settings(key, value) VALUES(?,?)", (k, v))
 
 
-MIGRATIONS = [(1, _migration_1), (2, _migration_2), (3, _migration_3), (4, _migration_4), (5, _migration_5)]  # append (6, fn)... for future schema changes
+def _migration_6(conn):
+    """
+    Phase-5 part 4: ranks 7-12. ADDITIVE: inserts missing rank rows only. No threshold of an existing row is ever changed
+    (admins own them: /setrank) and no score is touched. Old seeded descriptions, which quoted numbers, are refreshed.
+    """
+    old = {"disciplined": "Show up consistently: reach 40 session points.", "warrior": "Reach 100 session points.",
+           "elite": "Reach 180 session points.", "legend": "Reach 260 session points.", "arcane": "Reach 340 session points: the highest rank."}
+    top = 0
+    for i, (key, name, pts, color, how) in enumerate(DEFAULT_RANKS):
+        row = conn.execute("SELECT min_points FROM rank_defs WHERE key=?", (key,)).fetchone()
+        if row is None:
+            pts = max(pts, top + 1)  # keeps the ladder strictly increasing even if an admin raised a lower rank very high
+            conn.execute("INSERT INTO rank_defs(key, name, min_points, color, description, sort_order) VALUES(?,?,?,?,?,?)",
+                         (key, name, pts, color, how, i))
+        else:
+            pts = row[0]
+            if key in old:
+                conn.execute("UPDATE rank_defs SET description=? WHERE key=? AND description=?", (how, key, old[key]))
+        top = max(top, pts)
+
+
+MIGRATIONS = [(1, _migration_1), (2, _migration_2), (3, _migration_3), (4, _migration_4), (5, _migration_5), (6, _migration_6)]  # append (6, fn)... for future schema changes
 
 
 def schema_version(conn) -> int:

@@ -87,7 +87,7 @@
     window.scrollTo(0, 0);
     if (canvas.width !== Math.round(window.innerWidth * dpr)) size();   /* already sized at the gate: re-allocating a canvas mid-animation causes a hitch */
     var pr = perch.getBoundingClientRect(), end = { x: pr.left + pr.width / 2, y: pr.top + pr.height / 2 };
-    var fw = Math.round(Math.min(300, Math.max(150, W * (small ? 0.46 : 0.3)))), fh = fw * 170 / 210;
+    var fw = Math.round(Math.min(460, Math.max(240, W * (small ? 0.72 : 0.36)))), fh = fw * 970 / 948;
     fly.style.width = fw + 'px';
     var pts = [{ x: W * 0.5, y: H * 0.56 }, { x: W * 0.16, y: H * 0.7 }, { x: W * 0.22, y: H * 0.2 }, { x: W * 0.84, y: H * 0.26 },
                { x: W * 0.86, y: H * 0.74 }, { x: (W * 0.5 + end.x) / 2 + W * 0.1, y: (H * 0.5 + end.y) / 2 }, end];

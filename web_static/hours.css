@@ -1,0 +1,41 @@
+/* Phase 5, part 5: study-hour achievements. Colours come from the theme tokens. */
+.hr-left{margin:0 0 10px;font-size:1.05rem}
+.hr-left b{font-family:var(--head);font-size:clamp(1.7rem,6vw,2.6rem);margin-right:8px;font-variant-numeric:tabular-nums}
+.hr-left em{font-style:normal;font-weight:700;color:var(--accent-text)}
+.hr-bar{height:8px;border-radius:99px;overflow:hidden;background:var(--soft);margin-bottom:8px}
+.hr-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent-2),var(--accent));transform-origin:left;animation:hr-fill 1.2s ease-out both}
+.hr-grid{list-style:none;padding:0;margin:20px 0 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(172px,1fr));gap:12px}
+.hr-card{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:18px 12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r,14px)}
+.hr-card h3{margin:6px 0 0;font-size:1rem;font-family:var(--head)}
+.hr-card p{margin:0;font-size:.8rem;color:var(--muted)}
+.hr-card .hr-status{color:var(--ink-2);font-weight:600;font-variant-numeric:tabular-nums;margin-top:auto;padding-top:6px}
+.hr-card.got{border-color:color-mix(in srgb,var(--gold) 55%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--gold) 12%,var(--surface)),var(--surface) 70%)}
+.hr-card.next{border-color:var(--accent-text);box-shadow:var(--shadow)}
+.hr-card.locked .hm-glyph{opacity:.45}
+.hm circle,.hm-glyph{stroke-linecap:round;stroke-linejoin:round}
+.hm-ticks{stroke:var(--line-2);stroke-width:1.5;stroke-dasharray:1 4.89;stroke-linecap:butt!important}
+.hm-track{stroke:var(--soft);stroke-width:3}
+.hm-arc{stroke:var(--accent-text);stroke-width:3;transform:rotate(-90deg);transform-origin:24px 24px}
+.hm-glyph{stroke:var(--ink-2);stroke-width:1.5}
+.got .hm-arc,.got .hm-ticks{stroke:var(--gold)}
+.got .hm-glyph{stroke:var(--ink)}
+.got .hm-ticks{stroke-width:3}
+.hr-pct{font-size:.75rem;color:var(--muted)}
+.hr-replay{background:none;border:0;padding:6px 12px;min-height:32px;cursor:pointer;font:inherit;font-size:.75rem;color:var(--muted);text-decoration:underline}
+.hr-replay:hover,.hr-replay:focus-visible{color:var(--accent-text)}
+/* unlock: the dial is drawn, the seal lands, a ring of light leaves it */
+.hr-card.unlocking{animation:hr-lift 1.6s ease-out}
+.unlocking .hm-arc{animation:hr-draw 1s ease-in-out both}
+.unlocking .hm-glyph *{animation:hr-stamp .5s .85s cubic-bezier(.2,.9,.3,1.6) both;transform-box:view-box;transform-origin:12px 12px}
+.unlocking::after{content:"";position:absolute;left:50%;top:52px;width:68px;height:68px;margin:-34px;border-radius:50%;border:2px solid var(--gold);opacity:0;pointer-events:none;animation:hr-burst .9s 1s ease-out}
+.hr-toast{position:fixed;z-index:61;left:50%;top:calc(72px + env(safe-area-inset-top,0px));transform:translateX(-50%);width:max-content;max-width:92vw;display:flex;gap:14px;align-items:center;padding:10px 14px;background:var(--surface);color:var(--ink);border:1px solid var(--gold);border-radius:var(--r,14px);box-shadow:var(--shadow);animation:hr-drop .5s ease-out}
+.hr-toast button{background:none;border:0;color:inherit;font-size:1.4rem;cursor:pointer;min-width:36px}
+@media (max-width:520px){.hr-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.hr-card{padding:14px 8px 10px}}
+@keyframes hr-fill{from{transform:scaleX(0)}}
+@keyframes hr-draw{from{stroke-dasharray:0 100}}
+@keyframes hr-stamp{from{opacity:0;transform:scale(2)}}
+@keyframes hr-burst{0%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(1.9)}}
+@keyframes hr-lift{45%{translate:0 -6px}}
+@keyframes hr-drop{from{opacity:0;translate:0 -16px}}
+[data-motion=reduce] :is(.hr-bar i,.hr-card,.hr-card::after,.hr-card .hm *,.hr-toast){animation:none!important}
+@media (prefers-reduced-motion:reduce){.hr-bar i,.hr-card,.hr-card::after,.hr-card .hm *,.hr-toast{animation:none!important}}

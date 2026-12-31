@@ -21,9 +21,11 @@ from datetime import date, timedelta
 
 # ---- visual / logical day statuses (internal values, never inferred from colour) ----
 GREEN, HALF, RED, EMPTY, PENDING, HEALTH = "GREEN", "HALF", "RED", "EMPTY", "PENDING", "HEALTH"
-ALL_STATUSES = (GREEN, HALF, RED, EMPTY, PENDING, HEALTH)
+HOLIDAY = "HOLIDAY"  # computed from holidays.py, never stored in day_status
+ALL_STATUSES = (GREEN, HALF, RED, EMPTY, PENDING, HEALTH, HOLIDAY)
 OVERRIDE_STATUSES = (GREEN, HALF, RED, HEALTH, EMPTY)  # what an admin may force
 STREAK_OK = (GREEN, HALF)  # statuses that keep a streak alive (HALF counts since the Phase-1 upgrade)
+STREAK_NEUTRAL = (HEALTH, HOLIDAY)  # health excuse / global holiday: neither counts towards a streak nor breaks it
 
 ROUND_FLOOR = "floor"
 ROUND_TOLERANCE = "tolerance_up"
@@ -158,7 +160,8 @@ def compute_streaks(statuses: dict, start: date, end: date, today: date):
     Streak policy: a streak is a run of consecutive calendar days that are GREEN or HALF (STREAK_OK).
     * Future days are ignored.
     * Today never breaks the *current* streak while it is still EMPTY or PENDING.
-    * Any other past day (RED, HEALTH, EMPTY, PENDING) ends the run.
+    * HEALTH and HOLIDAY days are skipped: they neither count nor break.
+    * Any other past day (RED, EMPTY, PENDING) ends the run.
     Returns (current, longest).
     """
     last = min(end, today)
@@ -167,14 +170,14 @@ def compute_streaks(statuses: dict, start: date, end: date, today: date):
         if statuses.get(d, EMPTY) in STREAK_OK:
             run += 1
             longest = max(longest, run)
-        else:
+        elif statuses.get(d, EMPTY) not in STREAK_NEUTRAL:
             run = 0
     d = last
     if d == today and statuses.get(d, EMPTY) in (EMPTY, PENDING):
         d -= timedelta(days=1)
     current = 0
-    while d >= start and statuses.get(d, EMPTY) in STREAK_OK:
-        current += 1
+    while d >= start and statuses.get(d, EMPTY) in STREAK_OK + STREAK_NEUTRAL:
+        current += statuses[d] in STREAK_OK
         d -= timedelta(days=1)
     return current, longest
 
@@ -197,12 +200,12 @@ def simulate_streaks(statuses: dict, start: date, end: date, today: date, freeze
     can never disagree. Rules:
     * GREEN and HALF are eligible days: the streak grows by one.
     * A freeze is earned each time the streak reaches a multiple of `freeze_every` (0 = freezes off).
-    * A settled missed day (RED, HEALTH, or no report) breaks the streak, UNLESS a freeze is available and a streak is alive and
+    * A settled missed day (RED or no report) breaks the streak, UNLESS a freeze is available and a streak is alive and
       the previous day was not itself frozen: then one freeze is used, the streak is kept (the frozen day adds nothing), and the
       day keeps its own status and penalty. A freeze never covers two days in a row; the second consecutive miss breaks the streak.
     * Undecided days neither count nor break: today, days still inside the report deadline (`open_days`) with no report, and
       days whose report is PENDING approval (submission and approval are separate states).
-    * HEALTH keeps its existing meaning (it breaks a streak); a freeze may protect it like any other missed day.
+    * HEALTH (individual excuse) and HOLIDAY (global) are neutral: they neither count nor break, and use no freeze.
     * `freeze_from`: freezes are only EARNED on or after this date (so switching the feature on never rewrites past streaks).
     """
     last = min(end, today)
@@ -219,7 +222,7 @@ def simulate_streaks(statuses: dict, start: date, end: date, today: date, freeze
             if freeze_every and run % freeze_every == 0 and (freeze_from is None or d >= freeze_from):
                 stock += 1
                 earned.append(d)
-        elif st == PENDING or (st == EMPTY and (d == today or d in open_days)):
+        elif st == PENDING or st in STREAK_NEUTRAL or (st == EMPTY and (d == today or d in open_days)):
             continue
         elif run > 0 and stock > 0 and not prev_frozen:
             stock -= 1
@@ -229,3 +232,47 @@ def simulate_streaks(statuses: dict, start: date, end: date, today: date, freeze
             run = 0
             prev_frozen = False
     return StreakResult(run, longest, tuple(frozen), tuple(earned), stock, reached)
+
+
+# ------------------------------------------------------------------ lifetime (cross-session) streak
+# How one calendar day behaves in a chain. Higher number wins when two sessions cover the same date.
+DAY_MISS, DAY_NEUTRAL, DAY_FROZEN, DAY_OK = 0, 1, 2, 3
+
+
+def chain_kind(status, d: date, today: date, open_days=frozenset(), frozen=False) -> int:
+    """The same classification simulate_streaks applies. `frozen` = the SESSION simulation protected this day with a freeze."""
+    if status in STREAK_OK:
+        return DAY_OK
+    if status in STREAK_NEUTRAL:
+        return DAY_NEUTRAL
+    if frozen:
+        return DAY_FROZEN
+    if status == PENDING or (status == EMPTY and (d == today or d in open_days)):
+        return DAY_NEUTRAL
+    return DAY_MISS
+
+
+def chain_streak(kinds: dict, today: date, holidays=frozenset()):
+    """
+    Consecutive calendar days across sessions. `kinds` = {date: DAY_*} for every date that some session covers.
+    A date that NO session covers has no attendance record, so it breaks the chain (continuity is never assumed);
+    only today is left undecided. A global holiday is neutral even when no session covers it. No freeze is earned or spent here: frozen days come from the session results.
+    Returns (current, longest, {length: first date}, number of uncovered days).
+    """
+    run = longest = uncovered = 0
+    reached = {}
+    if not kinds:
+        return 0, 0, reached, 0
+    for d in daterange(min(kinds), today):
+        kind = kinds.get(d)
+        if kind is None:
+            if d != today and d not in holidays:
+                uncovered += 1
+                run = 0
+        elif kind == DAY_OK:
+            run += 1
+            longest = max(longest, run)
+            reached.setdefault(run, d)
+        elif kind == DAY_MISS:
+            run = 0
+    return run, longest, reached, uncovered

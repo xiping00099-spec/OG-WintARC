@@ -300,9 +300,9 @@ def test_phase2_participant_and_admin_commands(harness, conn):
     assert conn.execute("SELECT bonus_points FROM milestone_defs WHERE key='s_hours_25'").fetchone()[0] == 4
     run(h, h.text(ADMIN, "/setmilestone l_hours_50 5"))
     assert "permanent badges" in h.sent_to(ADMIN)[-1]
-    run(h, h.text(ADMIN, "/setrank elite 150"))
+    run(h, h.text(ADMIN, "/setrank elite 250"))
     run(h, h.press(ADMIN, "cf:y:" + conn.execute("SELECT token FROM pending_actions ORDER BY rowid DESC").fetchone()["token"]))
-    assert conn.execute("SELECT min_points FROM rank_defs WHERE key='elite'").fetchone()[0] == 150
+    assert conn.execute("SELECT min_points FROM rank_defs WHERE key='elite'").fetchone()[0] == 250
     run(h, h.text(ADMIN, "/setrank elite 5"))
     assert "must need more points" in h.sent_to(ADMIN)[-1]
 

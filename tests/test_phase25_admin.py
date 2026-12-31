@@ -224,11 +224,11 @@ def test_adjustment_limit_is_configurable_and_membership_enforced(conn, session,
 
 
 def test_adjustments_belong_to_one_session_and_feed_ranks_but_not_other_sessions(conn, session, alice):
-    adj.add_adjustment(conn, session, alice["id"], 150, "champion bonus", ADMIN)
+    adj.add_adjustment(conn, session, alice["id"], 250, "champion bonus", ADMIN)
     ranks = ach.list_ranks(conn)
-    assert ach.rank_for(ranks, pts(conn, session, alice))["name"] == "Warrior"  # 150 points counts toward the rank (100-179)
-    adj.add_adjustment(conn, session, alice["id"], 50, "more", ADMIN)
-    assert ach.rank_for(ranks, pts(conn, session, alice))["name"] == "Elite"  # 200 >= 180
+    assert ach.rank_for(ranks, pts(conn, session, alice))["name"] == "Warrior"  # 250+ points counts toward the rank (210-319)
+    adj.add_adjustment(conn, session, alice["id"], 80, "more", ADMIN)
+    assert ach.rank_for(ranks, pts(conn, session, alice))["name"] == "Elite"  # 330+ >= 320
     sid = db.create_session(conn, "WINTER ARC", 3, "G", "2026-12-01", "2026-12-31", copy_rules_from=session["id"])
     conn.execute("INSERT INTO session_members(session_id, participant_id, enrolled_at, is_active) VALUES(?,?,?,1)", (sid, alice["id"], "2026-12-01T08:00:00+05:30"))
     config.now_func = lambda: at(12, 5)
@@ -270,7 +270,7 @@ def test_v3_database_migrates_to_v4_with_every_existing_row_unchanged(tmp_path):
     c.close()
 
     c = db.connect(tmp_path / "prod.db")
-    assert db.migrate(c, tmp_path / "bk2") == 5 and db.migrate(c, tmp_path / "bk2") == 5  # safe to re-run
+    assert db.migrate(c, tmp_path / "bk2") == db.MIGRATIONS[-1][0] and db.migrate(c, tmp_path / "bk2") == db.MIGRATIONS[-1][0]  # safe to re-run
     for t in tables:
         if t == "bot_settings":
             continue  # new settings are added; checked below

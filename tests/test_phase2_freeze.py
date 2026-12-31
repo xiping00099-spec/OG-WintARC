@@ -68,18 +68,16 @@ def test_a_freeze_never_protects_two_days_in_a_row(conn, session, alice):
     assert s.freeze_stock == 1
 
 
-def test_health_day_keeps_breaking_streaks_but_a_freeze_can_protect_it(conn, session, alice):
+def test_health_day_never_breaks_the_streak_and_uses_no_freeze(conn, session, alice):
     fill(conn, session, alice, {n: 480 for n in range(1, 8)})
     reports.set_day_status(conn, alice["id"], session, day(8), scoring.HEALTH, ADMIN, "fever")
     fill(conn, session, alice, {9: 480})
     s = S(conn, session, alice, day(9))
-    assert s.days[day(8)].status == scoring.HEALTH and s.days[day(8)].frozen and s.current_streak == 8
-    # without a freeze the existing policy applies: HEALTH breaks the streak
-    other = ppl.register(conn, "Bo", "dummy", session["id"], telegram_user_id=1099)
+    assert s.days[day(8)].status == scoring.HEALTH and not s.days[day(8)].frozen and s.current_streak == 8 and s.freeze_stock == 1
+    other = ppl.register(conn, "Bo", "dummy", session["id"], telegram_user_id=1099)  # no freeze in stock
     fill(conn, session, other, {1: 480, 2: 480, 4: 480})
     reports.set_day_status(conn, other["id"], session, day(3), scoring.HEALTH, ADMIN, "fever")
-    o = S(conn, session, other, day(4))
-    assert o.days[day(3)].frozen is False and o.current_streak == 1 and o.longest_streak == 2
+    assert S(conn, session, other, day(4)).current_streak == 3
 
 
 def test_rejected_report_red_can_be_frozen_and_keeps_its_single_penalty(conn, session, alice):
